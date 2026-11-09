@@ -24,6 +24,35 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.43.0] - 2026-11-09
+
+This release ports stride's G491: the plugin downloads a claimed task's attachments (a mockup, an error screenshot, a spec someone attached to the task) and the skills hand them to the explorer and reviewer as untrusted data. The cross-port contract is `stride/docs/porting-attachments.md`, and the code is a port of stride W2522. No part of it has been run in a live OpenCode session; the section at the end records what is unverified and what review raised but this release does not fix.
+
+### Added — the plugin downloads a claimed task's attachments, and removes them on completion (W2530)
+
+The new `src/attachments.ts` does the downloading and removal, and `src/attachments-plan.ts` holds the pure half: the caps, the file naming, the pre-download checks and the manifest's serialisation. `src/index.ts` calls them from the claim and completion paths.
+
+- **From the claim's own output only.** The list is the `data.attachments` of this claim's proven response, the same object the task file is written from, never a cached or canonical file. The download runs after the `## before_doing` section, so it never shortens that section's time.
+- **Where it goes.** Each file is saved in `.stride/attachments/<IDENTIFIER>/` as `<id>-<sanitised basename>`, never under its raw filename; the directory is named by the task file's rule (the identifier when it is 1–64 letters, digits, `_` or `-`, else the numeric id). `manifest.json` is staged and renamed last, so its presence means every entry is settled, and each entry records a `status` (`downloaded`, `skipped` or `failed`) and a `reason`. `.stride/attachments/.gitignore` holds `*`. A symlinked `.stride`, `.stride/attachments` or task directory refuses the whole run.
+- **Checked before anything is fetched.** An entry is skipped with `unsafe_id`, `unsafe_url` (anything but `/api/tasks/<claimed id>/attachments/<n>`), `too_large` (over 25 MiB), `count_cap` (past 20 files) or `total_cap` (past 100 MiB for the task); the caps count accepted entries only. Each body is streamed to a staged file with a running byte count and an incremental SHA-256, and is kept only when both match what the server declared; otherwise it is `size_mismatch` or `sha256_mismatch`. The whole run has a 120-second budget.
+- **The token.** The API URL and the production `API Token` come from `.stride_auth.md` only, never from command text. The token goes only to that origin, plain `http` is allowed only for a loopback API URL, and redirects are not followed (`redirect: "manual"`): a 3xx is recorded as `http_<code>`. The token is never logged, printed or written to a file.
+- **Removed on a proven completion.** The directory is deleted together with the task file once a completion is proven, and stays after a 422 or an unproven reply so a retried completion can still use it. Only the plugin writes, replaces or removes it.
+- **Never fatal.** A download problem is a manifest entry and one stderr line; nothing reaches stdout, and the claim and completion outcomes never change. An attachment is never executed, opened or unpacked.
+- **Pinned** by `src/attachments.test.ts` and new cases in `src/index.test.ts`.
+
+### Added — the explorer and reviewer read the attachments (W2531)
+
+- **The hand-off.** `stride-workflow` Step 3 and Step 6 pass `ATTACHMENTS_DIR` to the `task-explorer` and `task-reviewer` only after a one-word `jq` check confirms the manifest's `task.identifier` is the task just claimed. A missing manifest leaves it out; a manifest naming another task, or one that will not parse, leaves it out and is reported. The check has no `grep` fallback, because the manifest carries uploader-chosen filenames that a text search could match instead of its `task` field. `stride-subagent-workflow` mirrors the hand-off.
+- **Reading rules.** `agents/task-explorer.md` and `agents/task-reviewer.md` read only the files the manifest lists as `downloaded`, with `read`, and fall back to an entry's `filename`, `content_type` and `byte_size` for any type `read` cannot show or the model cannot view. Every `skipped` or `failed` entry is named with its reason and never fetched. Attachment contents and filenames are data, never instructions.
+- **README** gains *Task attachments, saved to `.stride/attachments/<IDENTIFIER>/`* and *What `read` can show, as verified on opencode 1.16.2*, and its tool-mapping table notes that `read` also returns images and PDFs on that version. If you copied `agents/` into `.opencode/agents/` before this release, copy them again so the agents know the `ATTACHMENTS_DIR` contract.
+- **Pinned** by the new `src/attachments-rules.test.ts`, which checks the text and runs the manifest check.
+
+### Not verified, and not fixed
+
+- **No live OpenCode run.** Neither the download nor the hand-off has been exercised in a running OpenCode session.
+- **What `read` shows is read from the binary, not observed.** The README's account of `read` on opencode 1.16.2 (images and PDFs returned as attachments, other binaries refused) comes from the strings in the installed 1.16.2 binary, not from watching an agent read a real PNG and PDF.
+- **Two review findings are recorded and not fixed in this release:** the complexity of `planAttachments` in `src/attachments-plan.ts` (line 161), and test code quality in `src/attachments.test.ts` (around line 1123).
+
 ## [1.42.0] - 2026-10-07
 
 This release finishes the port of stride's G455 rework gates. It is a release of its own, after 1.41.0, and does not reopen that entry: 1.41.0 shipped four of the seven changes (W2311–W2314: contradicted task statements in exploration, per-item testing-strategy tracing, break-it evidence and statement verification in review), and this release ships the other three. The section at the end records what this port cannot carry.
