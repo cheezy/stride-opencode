@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { $ } from "bun";
 import { ADVISORY_COUNTER_FILE } from "./advisory-continuation";
 import {
@@ -3948,6 +3949,238 @@ describe("StridePlugin — W2152 advisory continuation", () => {
       expect(existsSync(join(dir, ADVISORY_COUNTER_FILE))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// --- W2530: task attachments (.stride/attachments/<stem>/) ---
+//
+// Port of stride W2522's wiring: the download runs from THIS claim call's own
+// output, after the ## before_doing section, and the directory is removed only
+// on a proven completion. globalThis.fetch is stubbed, so nothing reaches the
+// network; .stride_auth.md points at a loopback URL that is never dialled.
+
+describe("StridePlugin — W2530 task attachments", () => {
+  const originalFetch = globalThis.fetch;
+  const TOKEN = "tok-W2530-wiring-fixture";
+  let attachmentRequests: string[] = [];
+  let onAttachmentRequest: (url: string) => void = () => {};
+  let attachmentResponse: () => Response | Promise<Response> = () => new Response("abc");
+
+  beforeEach(() => {
+    attachmentRequests = [];
+    onAttachmentRequest = () => {};
+    attachmentResponse = () => new Response("abc");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (globalThis as any).fetch = async (input: unknown) => {
+      const url = String(input);
+      if (url.includes("/attachments/")) {
+        attachmentRequests.push(url);
+        onAttachmentRequest(url);
+        return attachmentResponse();
+      }
+      return new Response("", { status: 200 });
+    };
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  async function initRepo(): Promise<string> {
+    const dir = mkdtempSync(join(tmpdir(), "stride-oc-attach-wiring-"));
+    await $`git init -q`.cwd(dir).quiet();
+    await $`git config user.email "test@test.local"`.cwd(dir).quiet();
+    await $`git config user.name "Test"`.cwd(dir).quiet();
+    writeFileSync(join(dir, ".gitignore"), ".stride.md\n.stride_auth.md\n");
+    writeFileSync(join(dir, "tracked.txt"), "v1\n");
+    await $`git add .gitignore tracked.txt`.cwd(dir).quiet();
+    await $`git commit -q -m v1`.cwd(dir).quiet();
+    writeFileSync(
+      join(dir, ".stride_auth.md"),
+      `- **API URL:** \`http://127.0.0.1:1\`\n- **API Token:** \`${TOKEN}\`\n`,
+    );
+    return dir;
+  }
+
+  function cleanup(dir: string): void {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best-effort */
+    }
+  }
+
+  async function instantiate(dir: string) {
+    const hooks = await StridePlugin({ directory: dir, worktree: dir, $ } as never);
+    return hooks as {
+      "tool.execute.after": (i: unknown, o?: unknown) => Promise<void>;
+    };
+  }
+
+  const CLAIM_CMD = "curl -X POST http://localhost/api/tasks/claim";
+  const completeCmd = (id: number | string) =>
+    `curl -X PATCH http://localhost/api/tasks/${id}/complete`;
+  const claimBody = (data: unknown) => JSON.stringify({ hook: { name: "before_doing" }, data });
+  const completeBody = (data: unknown) => JSON.stringify({ data, hooks: [] });
+
+  function withAttachment(id: number, identifier: string): Record<string, unknown> {
+    return {
+      id,
+      identifier,
+      needs_review: false,
+      attachments: [
+        {
+          id: 900,
+          filename: "notes.txt",
+          content_type: "text/plain",
+          byte_size: 3,
+          sha256: createHash("sha256").update("abc").digest("hex"),
+          comment_id: null,
+          uploaded_at: "2026-11-09T10:00:00Z",
+          download_url: `/api/tasks/${id}/attachments/900`,
+        },
+      ],
+    };
+  }
+
+  const attachmentsDir = (dir: string, stem: string) =>
+    join(dir, ".stride", "attachments", stem);
+
+  it("a proven claim triggers the attachment download from this call's own output, never the canonical file", async () => {
+    // (a) A full claim, with no .stride.md: downloaded and manifested.
+    const dir = await initRepo();
+    try {
+      const hooks = await instantiate(dir);
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(51, "W51")));
+      expect(attachmentRequests).toEqual(["http://127.0.0.1:1/api/tasks/51/attachments/900"]);
+      expect(readFileSync(join(attachmentsDir(dir, "W51"), "900-notes.txt"), "utf8")).toBe("abc");
+      const manifest = JSON.parse(readFileSync(join(attachmentsDir(dir, "W51"), "manifest.json"), "utf8"));
+      expect(manifest.task).toEqual({ id: 51, identifier: "W51" });
+      expect(manifest.attachments[0].status).toBe("downloaded");
+      expect(readFileSync(join(dir, ".stride", "attachments", ".gitignore"), "utf8")).toBe("*\n");
+      // The task file is written as before.
+      expect(existsSync(join(dir, ".stride", ".task-W51.json"))).toBe(true);
+    } finally {
+      cleanup(dir);
+    }
+
+    // (b) A truncated claim never falls back to the canonical file, which still
+    // holds an earlier claim with attachments.
+    attachmentRequests = [];
+    const dirT = await initRepo();
+    try {
+      const hooks = await instantiate(dirT);
+      mkdirSync(join(dirT, ".stride"), { recursive: true });
+      writeFileSync(join(dirT, CANONICAL_RESPONSE_FILE), claimBody(withAttachment(50, "W50")));
+      await hooks["tool.execute.after"](
+        { input: { command: CLAIM_CMD } },
+        claimBody(withAttachment(52, "W52")).slice(0, 40),
+      );
+      expect(attachmentRequests).toEqual([]);
+      expect(existsSync(join(dirT, ".stride", "attachments"))).toBe(false);
+    } finally {
+      cleanup(dirT);
+    }
+
+    // (c) With a ## before_doing section, the download runs AFTER it.
+    attachmentRequests = [];
+    const dirS = await initRepo();
+    try {
+      writeFileSync(
+        join(dirS, ".stride.md"),
+        "## before_doing\n\n```bash\ntouch section-ran.marker\n```\n",
+      );
+      let sectionRanFirst = false;
+      onAttachmentRequest = () => {
+        sectionRanFirst = existsSync(join(dirS, "section-ran.marker"));
+      };
+      const hooks = await instantiate(dirS);
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(53, "W53")));
+      expect(attachmentRequests.length).toBe(1);
+      expect(sectionRanFirst).toBe(true);
+      expect(existsSync(join(attachmentsDir(dirS, "W53"), "manifest.json"))).toBe(true);
+    } finally {
+      cleanup(dirS);
+    }
+
+    // (d) A failing download never fails the claim: the handler resolves, the
+    // task file is written, and the manifest records the failure.
+    attachmentRequests = [];
+    const dirF = await initRepo();
+    try {
+      attachmentResponse = () => Promise.reject(new TypeError("fetch failed"));
+      const hooks = await instantiate(dirF);
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(54, "W54")));
+      expect(existsSync(join(dirF, ".stride", ".task-W54.json"))).toBe(true);
+      const manifest = JSON.parse(readFileSync(join(attachmentsDir(dirF, "W54"), "manifest.json"), "utf8"));
+      expect(manifest.attachments[0].reason).toBe("transport");
+    } finally {
+      cleanup(dirF);
+    }
+
+    // (e) A claim with no attachments creates no attachments directory.
+    attachmentRequests = [];
+    const dirE = await initRepo();
+    try {
+      const hooks = await instantiate(dirE);
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody({ id: 55, identifier: "W55" }));
+      expect(attachmentRequests).toEqual([]);
+      expect(existsSync(join(dirE, ".stride", "attachments"))).toBe(false);
+    } finally {
+      cleanup(dirE);
+    }
+  });
+
+  it("a proven completion removes the attachments directory where the task file is removed; a 422 removes nothing", async () => {
+    const dir = await initRepo();
+    try {
+      const hooks = await instantiate(dir);
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(42, "W42")));
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(43, "W43")));
+      expect(existsSync(attachmentsDir(dir, "W42"))).toBe(true);
+
+      const unproven: unknown[] = [
+        JSON.stringify({ errors: { completion_summary: ["can't be blank"] } }),
+        completeBody({ id: 42, identifier: "W42", needs_review: false }).slice(0, 40),
+        undefined,
+      ];
+      for (const output of unproven) {
+        await hooks["tool.execute.after"](
+          { sessionID: "ses_abc", input: { command: completeCmd(42) } },
+          output,
+        );
+        expect(existsSync(join(attachmentsDir(dir, "W42"), "manifest.json"))).toBe(true);
+      }
+
+      await hooks["tool.execute.after"](
+        { sessionID: "ses_abc", input: { command: completeCmd(42) } },
+        completeBody({ id: 42, identifier: "W42", needs_review: false }),
+      );
+      expect(existsSync(attachmentsDir(dir, "W42"))).toBe(false);
+      expect(existsSync(join(dir, ".stride", ".task-W42.json"))).toBe(false);
+      // Another task's directory and the shared .gitignore stay.
+      expect(existsSync(join(attachmentsDir(dir, "W43"), "manifest.json"))).toBe(true);
+      expect(existsSync(join(dir, ".stride", "attachments", ".gitignore"))).toBe(true);
+    } finally {
+      cleanup(dir);
+    }
+
+    // A truncated completion whose canonical file is proven to be THIS
+    // completion (the guarded Tier 2) also removes it.
+    const dirT = await initRepo();
+    try {
+      const hooks = await instantiate(dirT);
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(42, "W42")));
+      const full = completeBody({ id: 42, identifier: "W42", needs_review: true });
+      writeFileSync(join(dirT, CANONICAL_RESPONSE_FILE), full);
+      await hooks["tool.execute.after"](
+        { sessionID: "ses_abc", input: { command: completeCmd(42) } },
+        full.slice(0, 40),
+      );
+      expect(existsSync(attachmentsDir(dirT, "W42"))).toBe(false);
+    } finally {
+      cleanup(dirT);
     }
   });
 });

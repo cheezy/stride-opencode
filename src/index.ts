@@ -33,6 +33,7 @@ import {
   completedAtNow,
 } from "./capture";
 import { writeTaskFile, removeTaskFile } from "./task-file";
+import { downloadAttachments, removeAttachments } from "./attachments";
 import {
   checkPluginCurrent,
   versionCheckEnabled,
@@ -92,6 +93,15 @@ export {
   TASK_FILE_IDENTIFIER,
   TASK_FILE_STRING_ID,
 } from "./task-file";
+export {
+  downloadAttachments,
+  removeAttachments,
+  sanitiseAttachmentName,
+  ATTACHMENT_FILE_BYTES,
+  ATTACHMENT_MAX_FILES,
+  ATTACHMENT_TOTAL_BYTES,
+  ATTACHMENT_BUDGET_SECONDS,
+} from "./attachments";
 
 // --- Stride API call detection ---
 
@@ -622,6 +632,23 @@ export const StridePlugin: Plugin = async (input) => {
     await writeEnvCache(projectDir, envCache);
   }
 
+  // (W2530) Download a proven claim's attachments into
+  // .stride/attachments/<STEM>/ — the port of stride-hook.sh, which calls
+  // download_task_attachments after finalize_before_doing. Runs AFTER the
+  // ## before_doing section, so a download of up to 120 s never delays it, and
+  // on both of that route's exits. `task` is the claim's own `.data` (never the
+  // canonical file), or null when this call proved no task. Never fatal.
+  async function downloadClaimedAttachments(
+    task: Record<string, unknown> | null,
+  ): Promise<void> {
+    if (!task) return;
+    try {
+      await downloadAttachments(projectDir, task);
+    } catch {
+      // never fatal: downloadAttachments does not throw, this is belt and braces
+    }
+  }
+
   // Remove a stale .stride-changed-files.json from a prior task so the new
   // task's after_doing capture starts from a clean slate.
   async function clearStaleSnapshot(): Promise<void> {
@@ -1072,6 +1099,10 @@ export const StridePlugin: Plugin = async (input) => {
       // falling back to the raw output when no file is present.
       const responseText = await preferCanonicalResponseText(projectDir, output);
 
+      // (W2530) The claimed task whose attachments this call downloads. Per
+      // call, never plugin-scoped, so no other call's task can reach it.
+      let claimedForAttachments: Record<string, unknown> | null = null;
+
       // (W2150) A claim opens a new task window, so the previous completion's
       // loop-state record is stale. Cleared unconditionally on ANY command
       // matching the claim URL — success or failure — mirroring stride-hook.sh.
@@ -1133,7 +1164,13 @@ export const StridePlugin: Plugin = async (input) => {
         // by writeTaskFile and never fails the claim.
         try {
           const claimed = taskDataFrom(coerceOutputText(output));
-          if (claimed) await writeTaskFile(projectDir, claimed);
+          if (claimed) {
+            await writeTaskFile(projectDir, claimed);
+            // (W2530) The attachment list comes from this same own-output
+            // object, for the same D226 reason; the download itself waits
+            // until the ## before_doing section has run.
+            claimedForAttachments = claimed;
+          }
         } catch {
           // Never fatal: coerceOutputText can throw on a cyclic host object.
         }
@@ -1190,7 +1227,14 @@ export const StridePlugin: Plugin = async (input) => {
           // The stem is re-derived from the same `.data` with the same rule the
           // write used — not gated on loopStateSafe, a different charset — so a
           // file named after the numeric id is found too.
-          if (fields) await removeTaskFile(projectDir, taskDataFrom(fieldsSource));
+          if (fields) {
+            const completed = taskDataFrom(fieldsSource);
+            await removeTaskFile(projectDir, completed);
+            // (W2530) The attachments directory shares the task file's
+            // proven-completion lifetime: a 422 or unproven body removes
+            // nothing, because a retried completion may still need it.
+            await removeAttachments(projectDir, completed);
+          }
         } catch {
           // Never fatal to the already-succeeded /complete. coerceOutputText
           // JSON.stringify's a host-supplied object and can throw on a cycle.
@@ -1201,7 +1245,10 @@ export const StridePlugin: Plugin = async (input) => {
       if (!strideMd) {
         // (D142) No .stride.md means no ## before_doing section to run, so
         // capturing the base now IS the post-section capture.
-        if (hookName === "before_doing") await finalizeBeforeDoing();
+        if (hookName === "before_doing") {
+          await finalizeBeforeDoing();
+          await downloadClaimedAttachments(claimedForAttachments);
+        }
         return;
       }
 
@@ -1244,7 +1291,10 @@ export const StridePlugin: Plugin = async (input) => {
       // Runs even when the section failed (the claim already succeeded and a
       // partially-run section still leaves HEAD more accurate than the pre-pull
       // value). No-op for every other hook route.
-      if (hookName === "before_doing") await finalizeBeforeDoing();
+      if (hookName === "before_doing") {
+        await finalizeBeforeDoing();
+        await downloadClaimedAttachments(claimedForAttachments);
+      }
 
       // (W1638) The after_goal reliability fallback below is keyed off the
       // claim-cached TASK_ID. Resolve it HERE, before the after_review cleanup
