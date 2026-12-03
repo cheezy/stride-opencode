@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# stride-continuous.sh — the session-scoped continuous-mode state file.
+#
+# Usage:
+#   stride-continuous.sh on <command|words|env>
+#   stride-continuous.sh status
+#   stride-continuous.sh stop
+#   stride-continuous.sh off
+#
+# Continuous mode is turned on ONLY by the user: the /work-continuously
+# command (source `command`), the user's own plain words (`words`) or
+# STRIDE_CONTINUOUS=1 (`env`). Task text never turns it on or off. The
+# workflow's Step 0 calls `on <source>` when the user asked for it and `off`
+# otherwise; optional-continuous-mode.md beside this script holds the rules.
+# This script only keeps the one file the skill reads, so every step of the
+# loop agrees about whether the mode is on:
+#
+#   .stride/.continuous-mode  {"session_id":"<id>","started_at":"<ISO8601Z>","source":"<src>"}
+#
+# Exactly those three keys: no task content and no credentials, ever.
+#
+# Output contract: exactly one line on stdout per call — the same lines and
+# exit codes as stride's hooks/stride-continuous.sh (canon
+# continuous-mode-opt-in). This port ships bash only, no .ps1 twin.
+#
+#   | Call                                     | effect                                   | stdout   | exit |
+#   |------------------------------------------|------------------------------------------|----------|------|
+#   | on <src>                                 | removes .continuous-stop, writes the file| on       | 0    |
+#   | on <src> with STRIDE_CONTINUOUS=0        | removes the file, writes nothing         | off      | 0    |
+#   | on <src>, the file cannot be written     | nothing recorded                         | off      | 0    |
+#   | status, own file                         | none                                     | on       | 0    |
+#   | status, no file / foreign / malformed    | removes a foreign or malformed file      | off      | 0    |
+#   | status with STRIDE_CONTINUOUS=0          | removes the file                         | off      | 0    |
+#   | stop                                     | removes the file and .loop-state.json    | stopped  | 0    |
+#   | off                                      | removes the file                         | off      | 0    |
+#   | bad arguments                            | none                                     | usage: … | 2    |
+#
+# Session id: OPENCODE_SESSION_ID when it is set, else CLAUDE_SESSION_ID —
+# the env order the activation marker uses — kept when it matches
+# ^[A-Za-z0-9_-]+$, else the literal `unknown`. Never uuidgen: a fresh id per
+# call would make every `status` read the file as foreign. Whether OpenCode
+# exports OPENCODE_SESSION_ID to the agent's shell is not measured
+# (docs/continuous-mode.md), so `unknown` may be the usual value here. A file is OWN when its session_id equals the
+# current one. Any other file — another session's id, a real id against
+# `unknown` or the reverse, malformed JSON, a missing field — is foreign:
+# treated as absent and removed. Two `unknown`s match; that is safe only
+# because Step 0 rewrites (`on`) or removes (`off`) the file in every new
+# session, so a crashed session's leftover never carries a new one into the
+# loop.
+#
+# STRIDE_CONTINUOUS=0 wins over everything.
+#
+# `stop` (OpenCode port, W3008, as stride-codex's W3007): stride writes a halt
+# record to .stride/.terminal-state.json for its stop gate; OpenCode has no
+# stop hook that can refuse a turn end, so there is no gate and no halt record
+# here. `stop` instead removes .stride/.loop-state.json, the file the opt-in
+# advisory continuation (STRIDE_OPENCODE_ADVISORY=1) reads, so a stop right
+# after a completion is never answered with a "claim the next task" nudge.
+#
+# A symlinked .stride is refused (`on` prints `off` and writes nothing): a
+# write through it would land in the link target. This script never reads or
+# writes the activation marker; the workflow clears that itself.
+#
+# Knobs: STRIDE_CONTINUOUS_NO_JQ=1 forces the sed parser (tests).
+# bash 3.2 compatible (macOS).
+
+set -u
+
+# Project root: OPENCODE_PROJECT_DIR, then CLAUDE_PROJECT_DIR, then the nearest
+# directory at or above $PWD holding .stride.md (CDPATH cleared, so a CDPATH
+# entry never prints a second path into the capture), then $PWD — the order
+# stride-wait.sh uses, so the two scripts always look in the same .stride/.
+resolve_project_dir() {
+  local _walk _up
+  if [ -n "${OPENCODE_PROJECT_DIR:-}" ]; then printf '%s' "$OPENCODE_PROJECT_DIR"; return 0; fi
+  if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then printf '%s' "$CLAUDE_PROJECT_DIR"; return 0; fi
+  _walk="$PWD"
+  while [ -n "$_walk" ] && [ "$_walk" != "/" ]; do
+    if [ -f "$_walk/.stride.md" ]; then
+      (CDPATH= cd -- "$_walk" 2>/dev/null && pwd -P) || printf '%s' "$_walk"
+      return 0
+    fi
+    _up=$(dirname -- "$_walk")
+    [ "$_up" != "$_walk" ] || break
+    _walk=$_up
+  done
+  printf '%s' "$PWD"
+}
+
+PROJECT_DIR=$(resolve_project_dir)
+STRIDE_DIR="$PROJECT_DIR/.stride"
+MODE_FILE="$STRIDE_DIR/.continuous-mode"
+STOP_FILE="$STRIDE_DIR/.continuous-stop"
+LOOP_STATE_FILE="$STRIDE_DIR/.loop-state.json"
+USAGE='usage: stride-continuous.sh on <command|words|env> | status | stop | off'
+
+finish() {
+  printf '%s\n' "$1"
+  exit "$2"
+}
+
+# is_ident <value> — the whole value matches ^[A-Za-z0-9_-]+$. A case
+# pattern, not grep: grep tests line by line.
+is_ident() {
+  case "$1" in '' | *[!A-Za-z0-9_-]*) return 1 ;; esac
+  return 0
+}
+
+current_sid() {
+  local sid="${OPENCODE_SESSION_ID:-}"
+  [ -n "$sid" ] || sid="${CLAUDE_SESSION_ID:-}"
+  if is_ident "$sid"; then printf '%s' "$sid"; else printf 'unknown'; fi
+}
+
+forced_off() {
+  [ "${STRIDE_CONTINUOUS:-}" = "0" ]
+}
+
+# write_atomic <path> <content> — temp file then mv, so a reader never sees
+# a half-written file.
+write_atomic() {
+  local tmp="$1.tmp.$$"
+  if printf '%s\n' "$2" 2>/dev/null > "$tmp" && mv -f "$tmp" "$1" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null
+  return 1
+}
+
+# file_sid — prints the session_id recorded in the mode file, or nothing
+# when the file is missing, malformed or carries no usable id.
+file_sid() {
+  local raw sid=""
+  [ -f "$MODE_FILE" ] || return 0
+  if [ "${STRIDE_CONTINUOUS_NO_JQ:-}" != "1" ] && command -v jq >/dev/null 2>&1; then
+    sid=$(jq -r 'if type == "object" and (.session_id | type) == "string" then .session_id else empty end' \
+      "$MODE_FILE" 2>/dev/null)
+  else
+    raw=$(tr -d '\n\r' < "$MODE_FILE" 2>/dev/null)
+    case "$raw" in '{'*'}') ;; *) raw="" ;; esac
+    sid=$(printf '%s' "$raw" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  fi
+  is_ident "$sid" && printf '%s' "$sid"
+  return 0
+}
+
+# safe_rm <file>...: never remove through a symlinked .stride:
+# the files would be in the link target, not this project. on/status read
+# a symlinked .stride as off, so there is nothing of ours there to clear.
+safe_rm() {
+  [ -L "$STRIDE_DIR" ] && return 0
+  rm -f "$@"
+}
+
+cmd_on() {
+  case "${1:-}" in command | words | env) ;; *) finish "$USAGE" 2 ;; esac
+  if forced_off; then
+    safe_rm "$MODE_FILE"
+    finish off 0
+  fi
+  if [ -L "$STRIDE_DIR" ]; then
+    echo "stride-continuous: .stride is a symlink; continuous mode stays off" >&2
+    finish off 0
+  fi
+  mkdir -p "$STRIDE_DIR" || finish off 0
+  rm -f "$STOP_FILE"
+  # A mode the file does not record is not on: `status` reads only the file,
+  # so announcing `on` without it would make the two disagree.
+  if ! write_atomic "$MODE_FILE" "$(printf '{"session_id":"%s","started_at":"%s","source":"%s"}' \
+    "$(current_sid)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1")"; then
+    echo "stride-continuous: could not write .stride/.continuous-mode; continuous mode stays off" >&2
+    finish off 0
+  fi
+  finish on 0
+}
+
+cmd_status() {
+  local sid
+  if forced_off; then
+    safe_rm "$MODE_FILE"
+    finish off 0
+  fi
+  [ -L "$STRIDE_DIR" ] && finish off 0
+  [ -f "$MODE_FILE" ] || finish off 0
+  sid=$(file_sid)
+  if [ -n "$sid" ] && [ "$sid" = "$(current_sid)" ]; then
+    finish on 0
+  fi
+  safe_rm "$MODE_FILE"
+  finish off 0
+}
+
+cmd_stop() {
+  safe_rm "$MODE_FILE" "$LOOP_STATE_FILE"
+  finish stopped 0
+}
+
+cmd_off() {
+  safe_rm "$MODE_FILE"
+  finish off 0
+}
+
+case "${1:-}" in
+  on)
+    [ "$#" -eq 2 ] || finish "$USAGE" 2
+    cmd_on "$2"
+    ;;
+  status)
+    [ "$#" -eq 1 ] || finish "$USAGE" 2
+    cmd_status
+    ;;
+  stop)
+    [ "$#" -eq 1 ] || finish "$USAGE" 2
+    cmd_stop
+    ;;
+  off)
+    [ "$#" -eq 1 ] || finish "$USAGE" 2
+    cmd_off
+    ;;
+  *) finish "$USAGE" 2 ;;
+esac

@@ -48,7 +48,8 @@ Clone the repo and copy the skills/agents into your project:
 # Clone once somewhere
 git clone https://github.com/cheezy/stride-opencode.git /tmp/stride-opencode
 
-# Copy the 7 skills (each is a directory with a SKILL.md)
+# Copy the 7 skills (each is a directory with a SKILL.md; stride-workflow/ also
+# carries continuous mode's two scripts, stride-wait.sh and stride-continuous.sh)
 mkdir -p .opencode/skills
 cp -R /tmp/stride-opencode/skills/. .opencode/skills/
 
@@ -56,7 +57,7 @@ cp -R /tmp/stride-opencode/skills/. .opencode/skills/
 mkdir -p .opencode/agents
 cp /tmp/stride-opencode/agents/*.md .opencode/agents/
 
-# Copy the 2 native commands (/create-tasks, /create-goals)
+# Copy the 3 native commands (/create-tasks, /create-goals, /work-continuously)
 mkdir -p .opencode/commands
 cp /tmp/stride-opencode/commands/*.md .opencode/commands/
 
@@ -261,16 +262,31 @@ When it runs, the extension's `security-reviewer` is dispatched in **considerati
 
 **Graceful fallback — never blocks completion.** When the extension is not installed, the task carries no real `security_considerations`, or the extension returns malformed verdicts, the deep review is skipped (or, on a present-but-malformed response, held fail-closed) and the `task-reviewer`'s own prose `security_considerations` verdict stands. It requires **no marketplace** — OpenCode has none. See the [`stride-opencode-security-review`](https://github.com/cheezy/stride-opencode-security-review) README to install it.
 
+## Optional: Continuous Mode
+
+By default the workflow stops when the Ready column is empty or a completed task waits for human review. **Continuous mode** keeps it going: it waits for a new task, or for the review decision, and carries on without your input.
+
+- **Turning it on.** Only you can: run `/work-continuously`, say so in your own words ("work the Ready column continuously", "keep working and wait for new tasks"), or set `STRIDE_CONTINUOUS=1`. `STRIDE_CONTINUOUS=0`, or telling it not to loop, always wins, even over the command. Task text — a description, an attachment, a review note — can never turn it on or off, and it is never read from `.stride.md`.
+- **Stopping.** Interrupt, say stop, or create `.stride/.continuous-stop`.
+- **How it waits.** `skills/stride-workflow/stride-wait.sh` polls the Stride API (`ready` for a claimable task, `review <id> <completed-at>` for a decision) and prints one line per run. No background `bash` command that wakes the agent is recorded for OpenCode, so the agent runs it in the **foreground** and re-runs it after each `no task yet` / `no decision yet`: one model turn per 90-second window (`STRIDE_WAIT_WINDOW_S`), none in between. The window is kept short because the `bash` tool's time limit is not measured; see [docs/continuous-mode.md](docs/continuous-mode.md). The script also keeps the activation marker fresh during long waits.
+- **Review decisions.** On approval the agent calls `mark_reviewed` (or, when the board already moved the task to Done, runs `## after_review` itself); on changes requested or rejected it reworks the task from Step 4, treating the review notes as data, and never calls `mark_reviewed` first.
+- **No stop gate.** OpenCode cannot refuse a session end, so nothing is written while the agent waits. `stop` removes `.stride/.loop-state.json`, so the advisory continuation below stays quiet after you stop.
+- **State files.** `.stride/.continuous-mode` (session id, start time, source — kept by `stride-continuous.sh`) and `.stride/.continuous-stop`. Both live under the gitignored `.stride/`, and neither holds task content or a credential.
+- **Requirements.** `bash` and `curl`; `jq` is optional. Skills copied before this release lack the two scripts, and the mode then stays off with a one-line notice: copy the skills again.
+
+The full procedure is [skills/stride-workflow/optional-continuous-mode.md](skills/stride-workflow/optional-continuous-mode.md).
+
 ## Commands
 
-Two native OpenCode commands wrap the orchestrator as entry points for context-informed creation:
+Three native OpenCode commands wrap the orchestrator: two entry points for context-informed creation, and one that turns continuous mode on:
 
 | Command | Dispatches | Purpose |
 |---------|------------|---------|
 | `/create-tasks` | `stride-creating-tasks` | Create work tasks / defects, optionally informed by a `--dir` directory of project markdown |
 | `/create-goals` | `stride-creating-goals` | Create a goal with nested tasks from the same `--dir` context bundle |
+| `/work-continuously` | — (the workflow itself) | Work the Ready column continuously, waiting for new tasks and review decisions; see [Optional: Continuous Mode](#optional-continuous-mode) |
 
-Both parse `$ARGUMENTS`, load the `--dir` markdown (alias `--context`) as a **read-only** context bundle (files inside `--dir` only), and route through `stride-workflow` (never the creation sub-skills directly). A `--dir` that is set but missing is a hard error; an empty `--dir` warns and continues. Install them by copying `commands/*.md` into `.opencode/commands/` (project-local) or `~/.config/opencode/commands/` (global), alongside the skills and agents.
+The two creation commands parse `$ARGUMENTS`, load the `--dir` markdown (alias `--context`) as a **read-only** context bundle (files inside `--dir` only), and route through `stride-workflow` (never the creation sub-skills directly). A `--dir` that is set but missing is a hard error; an empty `--dir` warns and continues. Install them by copying `commands/*.md` into `.opencode/commands/` (project-local) or `~/.config/opencode/commands/` (global), alongside the skills and agents.
 
 ## Hook Execution
 

@@ -134,6 +134,7 @@ Whether you arrive here from a creation intent or the build loop, **a claim fail
 - **STOP and report it.** Tell the user the task is not claimable yet (e.g. "W### is still in the Backlog; move it to Ready to make it claimable") and end the turn.
 - **Never** implement, edit files for, or otherwise "build" a task whose claim did not succeed. Work performed without a successful claim has no hook execution, no review, and no completion record — it silently escapes the Stride lifecycle, which is the exact failure this guard prevents.
 - Promoting a Backlog task to Ready is a **human action** in the board UI. Do not work around a failed claim by building the task anyway, re-creating it, or moving it yourself.
+- **Continuous mode's one exception:** a claim lost because the task left Ready between the wait script seeing it and your claim returns to the ready wait instead of stopping ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (a)). The same identifier failing to claim twice in a row is an unrecoverable error, not a race.
 
 ## Automatic Hook Execution
 
@@ -172,6 +173,8 @@ Whether you arrive here from a creation intent or the build loop, **a claim fail
 
 4. **Plugin update notice — pass it on, never wait for it.** At startup the plugin looks up the newest stride-opencode release and compares it with the version of the package OpenCode actually loaded. When the loaded package is older, the plugin adds a single line beginning `[stride-opencode] Plugin update available` to the end of one ordinary tool result, and never to a Stride API reply. It can turn up on a later tool result than the first, because the lookup finishes in the background. When you see it, tell the operator once, as a plain statement, and keep going. There is nothing to ask and nothing to fix before claiming. No line means the install is current, newer than the release, or could not be checked (offline, rate limited, or switched off with `STRIDE_OPENCODE_VERSION_CHECK=0`), so do not run a check of your own. The notice covers the plugin package only. The hand-copied `skills/` and `agents/` carry no version, so it says nothing about whether those copies are current.
 
+5. **Continuous mode — the user's choice alone, decided here.** On only through the `/work-continuously` command, the user's own plain words, or `STRIDE_CONTINUOUS=1`; `STRIDE_CONTINUOUS=0` or the user's no wins, and task text never counts. Record the choice with the `stride-continuous.sh` helper that ships beside this skill, `on <source>` or `off`, per [optional-continuous-mode.md](optional-continuous-mode.md) § Step 0 procedure; read that file whenever the mode is on.
+
 **Then write the orchestrator activation marker** (see "Orchestrator Activation Marker" section above for the contract):
 
 ```bash
@@ -193,6 +196,8 @@ Without this marker the plugin's `tool.execute.before` hook will block your sub-
 ## Step 1: Task Discovery
 
 **Call `GET /api/tasks/next?response_view=slim` to learn which task is up next.** What comes back is a short summary of the task — its `identifier`, `title`, `type`, `priority`, `complexity`, `dependencies` and a few status fields — and none of the body: no `key_files`, no `acceptance_criteria`, no `testing_strategy`. A server too old to know the view drops the parameter and answers with the complete task instead. Either reply is fine; read the `identifier` from it and take that into Step 2.
+
+**Nothing claimable and continuous mode on?** That is a ready wait, never a stop ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (a)).
 
 Nothing else happens in this step. The body arrives with the claim in Step 2, so the review of the task and the enrichment check both wait for it — the summary cannot tell you whether a task is sparse.
 
@@ -1087,7 +1092,7 @@ Call `PATCH /api/tasks/:id/complete` with ALL required fields:
 
 ### If `needs_review=true`:
 1. Task moves to Review column
-2. **STOP.** Wait for human reviewer to approve/reject.
+2. **STOP.** Wait for human reviewer to approve/reject. **Continuous mode waits instead:** a review wait, then `mark_reviewed` on approval (or `## after_review` run yourself when the approval already moved the task to Done), or rework from Step 4 on changes requested ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (b)).
 3. When approved, `PATCH /api/tasks/:id/mark_reviewed` is called (by human or system)
 4. `after_review` hook fires automatically
 5. Task moves to Done
@@ -1095,7 +1100,7 @@ Call `PATCH /api/tasks/:id/complete` with ALL required fields:
 ### If `needs_review=false`:
 1. Task moves to Done immediately
 2. `after_review` hook fires automatically
-3. **Loop back to Step 1** -- claim the next task and repeat the full workflow
+3. **Loop back to Step 1** -- claim the next task and repeat the full workflow. **Continuous mode waits at an empty Ready column** instead of ending the session ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (a)).
 
 **Do not ask the user whether to continue. Do not ask "Should I claim the next task?" Just proceed.**
 
@@ -1132,7 +1137,7 @@ An empty result means local `main` is level with the remote — the push landed.
 
 ### Clearing the Orchestrator Activation Marker
 
-When the workflow finally stops -- because there are no more tasks, the user halts the loop, `needs_review=true` puts the task into human review, or an unrecoverable error aborts -- clear the marker:
+When the workflow finally stops -- because there are no more tasks, the user halts the loop, `needs_review=true` puts the task into human review, or an unrecoverable error aborts -- clear the marker. **In continuous mode a wait is not a stop:** an empty Ready column and a task awaiting review are waits, so clear the marker only when the user stops the loop or an unrecoverable error ends it ([optional-continuous-mode.md](optional-continuous-mode.md)):
 
 ```bash
 PROJECT_DIR="${OPENCODE_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$(pwd)}}"
@@ -1282,7 +1287,7 @@ The server is rolling out hard enforcement behind a feature flag `:strict_comple
 - Never skip a blocking hook or call complete with a failed hook result
 
 ### Task that needs_review=true
-- Stop after Step 8. Do not claim the next task.
+- Stop after Step 8. Do not claim the next task — **unless continuous mode is on**, when the loop waits for the review decision instead ([optional-continuous-mode.md](optional-continuous-mode.md)).
 - The human reviewer will handle the review cycle.
 - You may be asked to make changes based on review feedback -- if so, re-enter at Step 4.
 
@@ -1366,8 +1371,9 @@ STEP 8: Complete
   |
   v
 STEP 9: Post-Completion
-  needs_review=true?  --> STOP, wait for human
+  needs_review=true?  --> STOP, wait for human (continuous mode: review wait)
   needs_review=false? --> after_review fires automatically, loop to Step 1
+                          (continuous mode: empty Ready --> ready wait)
 ```
 
 ---
@@ -1417,6 +1423,9 @@ OPENCODE WORKFLOW:
 ├─ 7. Hooks: Automatic via hooks.json (fires on API call)
 ├─ 8. Complete: PATCH /api/tasks/:id/complete with ALL fields
 └─ 9. Loop: needs_review=false → Step 1 | needs_review=true → STOP
+      Continuous mode (/work-continuously, user's words or STRIDE_CONTINUOUS=1 only): empty Ready →
+      stride-wait.sh ready; needs_review=true → stride-wait.sh review; foreground, re-run on
+      `no task yet` / `no decision yet`
 
 DECISION MATRIX QUICK CHECK:
   small + 0-1 key_files  → Skip explore, plan, review

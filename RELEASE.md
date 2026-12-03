@@ -23,9 +23,10 @@ The history shows two shapes, and both are on the record:
   work commits leave `CHANGELOG.md` alone, and the release commit writes the
   whole heading and entry and bumps `package.json`, touching nothing else.
 
-There is no `[Unreleased]` heading today, so the second shape is what the
-file is currently set up for: write the entry in the release commit. If you
-reintroduce `[Unreleased]` instead, do it deliberately and say so in that
+W3008 reintroduced an `[Unreleased]` heading (and says so in it), so the
+first shape is what the file is currently set up for: the release commit
+renames that heading to the version and date and bumps `package.json`. If you
+go back to the second shape instead, do it deliberately and say so in that
 release's entry; do not leave the file half in each shape.
 
 **Catalog: none.** OpenCode has no plugin marketplace, so there is no catalog

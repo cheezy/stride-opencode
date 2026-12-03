@@ -24,6 +24,21 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+*This heading is reintroduced deliberately (W3008), as RELEASE.md allows: the next release commit stamps it with a version and date and bumps `package.json`, rather than writing the whole entry from scratch.*
+
+### Added — continuous mode (W3008)
+
+- **Ported from stride 1.90.0.** When you run the new `/work-continuously` command, ask in your own words, or set `STRIDE_CONTINUOUS=1`, `stride-workflow` waits for a new task at an empty Ready column and for the human decision on a `needs_review` task, instead of ending the session. `STRIDE_CONTINUOUS=0` or your no wins, even over the command, and task text never changes the mode.
+- **New `skills/stride-workflow/stride-wait.sh`.** It prints stride's output lines and exit codes byte for byte, has a 90-second default window, keeps the token on curl's stdin, and refreshes the activation marker's `started_at` before every poll so a long wait cannot let the skill gate's 4-hour window lapse.
+- **New `skills/stride-workflow/stride-continuous.sh`.** It keeps the session-scoped `.stride/.continuous-mode` file and refuses a symlinked `.stride`. `stop` removes the loop state so the advisory continuation stays quiet. Both scripts ship in the skill folder so the documented `cp -R skills/.` install carries them.
+- **New `skills/stride-workflow/optional-continuous-mode.md`**, with the canon anchors `continuous-mode-opt-in` and `wait-script-contract` (v1). Step 0 item 5, Step 1, the Backlog Claim-Fail Guard, Step 9, the marker-clearing rule, the needs_review edge case, the flowchart and the Quick Reference Card point to it.
+- **Not applicable here:** `continuous-waiting-state`, because OpenCode has no stop hook that can refuse a turn end, so there is no waiting record.
+- **New `docs/continuous-mode.md`.** It records why the wait runs in the foreground (no background wake-up is recorded for OpenCode's `bash` tool), the turned-down in-plugin `promptAsync` poller, and a re-measure checklist. README and AGENTS.md are updated.
+- **New suites.** `test/test-stride-wait.sh` and `test/test-stride-continuous.sh` are run by `src/continuous-mode.test.ts`, which also pins the skill and command text.
+- **Not run in a live OpenCode session.** No `opencode` or `bun` binary was available. The two bash suites pass on their own. The `bun test` wrapper and the typecheck were not run. OpenCode's `bash`-tool time limit is unmeasured, so the 90-second window is a guard rather than a measurement.
+
 ## [1.43.0] - 2026-11-09
 
 This release ports stride's G491: the plugin downloads a claimed task's attachments (a mockup, an error screenshot, a spec someone attached to the task) and the skills hand them to the explorer and reviewer as untrusted data. The cross-port contract is `stride/docs/porting-attachments.md`, and the code is a port of stride W2522. No part of it has been run in a live OpenCode session; the section at the end records what is unverified and what review raised but this release does not fix.
