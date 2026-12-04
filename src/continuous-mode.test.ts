@@ -92,7 +92,7 @@ describe("the wait script contract", () => {
   });
 
   it("refreshes the activation marker before every poll", () => {
-    expect(wait).toMatch(/refresh_marker\n\s+if poll_once; then/);
+    expect(wait).toMatch(/refresh_marker\n\s+POLL_START=\$SECONDS\n\s+if poll_once; then/);
   });
 
   it("ships both scripts inside the skill folder, which package.json publishes", () => {
