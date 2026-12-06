@@ -20,6 +20,7 @@ import {
   resolveStrideApiUrl,
   resolveStrideApiToken,
   putChangedFiles,
+  taskSkipsDiffUpload,
   recordDiffUploadState,
   readDiffUploadState,
   markDiffUploadUnresolved,
@@ -354,6 +355,106 @@ describe("extractApiBase / extractToken", () => {
   it("handles tokens with allowed special characters", () => {
     const cmd = 'curl -H "Authorization: Bearer stride_dev_abc.+/=-XYZ"';
     expect(extractToken(cmd)).toBe("stride_dev_abc.+/=-XYZ");
+  });
+});
+
+// (W2997) putChangedFiles deletes the snapshot after a 2xx and keeps it after
+// any failure, so the before_review retry still has it.
+describe("putChangedFiles snapshot cleanup", () => {
+  const originalFetch = globalThis.fetch;
+  let dir = "";
+  let snap = "";
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "stride-oc-w2997-"));
+    snap = join(dir, ".stride-changed-files.json");
+    writeFileSync(snap, "[]\n");
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function respondWith(status: number): void {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (globalThis as any).fetch = async () => new Response("", { status });
+  }
+
+  it("deletes the snapshot after a 2xx", async () => {
+    respondWith(200);
+    expect(await putChangedFiles("https://s.example.com", "tok", "42", [], snap)).toBe(200);
+    expect(existsSync(snap)).toBe(false);
+  });
+
+  it("keeps the snapshot after a non-2xx", async () => {
+    respondWith(500);
+    expect(await putChangedFiles("https://s.example.com", "tok", "42", [], snap)).toBe(500);
+    expect(existsSync(snap)).toBe(true);
+  });
+
+  it("keeps the snapshot after a transport failure", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (globalThis as any).fetch = async () => {
+      throw new Error("offline");
+    };
+    expect(await putChangedFiles("https://s.example.com", "tok", "42", [], snap)).toBe(0);
+    expect(existsSync(snap)).toBe(true);
+  });
+
+  it("keeps the snapshot when no PUT is attempted, and when no path is given", async () => {
+    respondWith(200);
+    expect(await putChangedFiles(null, "tok", "42", [], snap)).toBeNull();
+    expect(existsSync(snap)).toBe(true);
+    expect(await putChangedFiles("https://s.example.com", "tok", "42", [])).toBe(200);
+    expect(existsSync(snap)).toBe(true);
+  });
+});
+
+// (W2997, port of stride W2993) The no-review gate: skip only for a
+// normalised `false`/`0` flag that belongs to the task being completed.
+describe("taskSkipsDiffUpload", () => {
+  const env = (v: string | undefined) => ({
+    TASK_ID: "42",
+    TASK_IDENTIFIER: "W42",
+    TASK_NEEDS_REVIEW: v,
+  });
+
+  it("skips for false and 0", () => {
+    expect(taskSkipsDiffUpload("42", env("false"))).toBe(true);
+    expect(taskSkipsDiffUpload("42", env("0"))).toBe(true);
+  });
+
+  it("normalises case and blanks/single quotes at both ends", () => {
+    expect(taskSkipsDiffUpload("42", env("FALSE"))).toBe(true);
+    expect(taskSkipsDiffUpload("42", env(" 'False'\t\n"))).toBe(true);
+    expect(taskSkipsDiffUpload("42", env("'0'"))).toBe(true);
+  });
+
+  it("never strips from the middle", () => {
+    expect(taskSkipsDiffUpload("42", env("fa lse"))).toBe(false);
+    expect(taskSkipsDiffUpload("42", env("f'alse"))).toBe(false);
+  });
+
+  it("uploads when the flag is absent, empty or anything else", () => {
+    expect(taskSkipsDiffUpload("42", env(undefined))).toBe(false);
+    expect(taskSkipsDiffUpload("42", env(""))).toBe(false);
+    expect(taskSkipsDiffUpload("42", env("  "))).toBe(false);
+    expect(taskSkipsDiffUpload("42", env("true"))).toBe(false);
+    expect(taskSkipsDiffUpload("42", env("no"))).toBe(false);
+    expect(taskSkipsDiffUpload("42", env("00"))).toBe(false);
+  });
+
+  it("uploads when the flag belongs to another task or the target is unknown", () => {
+    expect(taskSkipsDiffUpload("77", env("false"))).toBe(false);
+    expect(taskSkipsDiffUpload(null, env("false"))).toBe(false);
+    expect(taskSkipsDiffUpload(undefined, env("false"))).toBe(false);
+    expect(taskSkipsDiffUpload("42", { TASK_NEEDS_REVIEW: "false" })).toBe(false);
+  });
+
+  it("matches the cached identifier too (an identifier /complete URL, D127)", () => {
+    expect(taskSkipsDiffUpload("W42", env("false"))).toBe(true);
+    expect(taskSkipsDiffUpload("W77", env("false"))).toBe(false);
   });
 });
 

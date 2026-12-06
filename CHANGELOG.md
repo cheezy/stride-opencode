@@ -24,6 +24,13 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+### Changed
+
+- **A task that needs no review sends no diff** (W2997, a port of stride W2993). When `TASK_NEEDS_REVIEW` is `false` (or `0`, in any case) in the claim env cache or the server's `before_review` hook env, `src/index.ts` captures nothing, writes no `.stride-changed-files.json` (and removes one an earlier attempt left), makes no `PUT /changed_files` and writes no upload-state record, in the `after_doing` finalize and in the `before_review` self-heal alike. The decision is the new pure `taskSkipsDiffUpload` in `src/capture.ts`. The flag counts only when the cached `TASK_ID` is the task being completed, so a flag a nested or stale claim left for another task still uploads; because this port's `taskIdFromCommand` also accepts an identifier `/complete` URL (D127), a match on the cached `TASK_IDENTIFIER` counts too. Surrounding blanks and single quotes are stripped from the ends only. An absent or empty flag is not `false`: an older server never sends it, so the plugin uploads as before and the server's discard rule decides. This plugin writes no attribution records, so stride's note about keeping them has no counterpart here, and it ships no PowerShell twin.
+- **The snapshot file is deleted after a successful upload** (W2997, a port of stride W2993). `putChangedFiles` takes an optional snapshot path and removes `.stride-changed-files.json` after a 2xx, so no copy of the diff stays in the working tree; after a failure (a transport failure or any non-2xx) the file is kept for the `before_review` retry. The upload envelope is unchanged. Tests that read the snapshot file after a successful upload now read the recorded `PUT` body instead, and new tests in `src/index.test.ts` and `src/capture.test.ts` cover the gate and the cleanup. `skills/stride-completing-tasks/SKILL.md`, `README.md` and `AGENTS.md` state when a diff is sent and when the snapshot is removed.
+
 ## [1.45.0] - 2026-12-03
 
 ### Changed

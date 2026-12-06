@@ -17,6 +17,7 @@ import {
   resolveStrideApiUrl,
   resolveStrideApiToken,
   putChangedFiles,
+  taskSkipsDiffUpload,
   recordDiffUploadState,
   readDiffUploadState,
   markDiffUploadUnresolved,
@@ -51,6 +52,7 @@ export {
   resolveStrideApiUrl,
   resolveStrideApiToken,
   putChangedFiles,
+  taskSkipsDiffUpload,
   recordDiffUploadState,
   readDiffUploadState,
   markDiffUploadUnresolved,
@@ -680,12 +682,25 @@ export const StridePlugin: Plugin = async (input) => {
   }
 
   // Write the changed-files snapshot after after_doing succeeds, then
-  // fire-and-forget PUT it to the Stride server (G162 + G174). The on-disk
-  // snapshot is preserved so legacy --argjson cf consumers on older
-  // deployments still read it; the PUT carries the new wire-shape
-  // ({changed_files: [...]}) to v1.16.0+ servers.
+  // fire-and-forget PUT it to the Stride server (G162 + G174). (W2997) The
+  // on-disk snapshot is deleted after a 2xx PUT and kept after a failure so
+  // the before_review retry still has it; a no-review task captures and sends
+  // nothing at all.
   async function finalizeAfterDoing(command: string): Promise<void> {
     await loadEnvCacheIfEmpty();
+    // PUT target: the task id preferentially resolved from the /complete
+    // command URL (D127) — authoritative even when the env cache is stale or
+    // corrupt — falling back to the claim env cache's TASK_ID only when the URL
+    // carries no id. Resolved FIRST because the W2997 no-review gate needs it.
+    const taskId = taskIdFromCommand(command) ?? envCache.TASK_ID;
+    // (W2997, port of stride W2993) A task that needs no review sends no diff:
+    // no base resolution, no capture, no snapshot file (remove one an earlier
+    // attempt left), no PUT and no upload-state record. The flag comes only
+    // from the server-written env cache, and an absent flag means upload.
+    if (taskSkipsDiffUpload(taskId, envCache)) {
+      await clearStaleSnapshot();
+      return;
+    }
     // (D142) Resolve the base through the trust guard once per task window (see
     // resolvedSnapshotBase) so an inherited/stale base never anchors the diff at
     // another clone's pulled work, and an after_doing `git push` cannot empty
@@ -699,17 +714,20 @@ export const StridePlugin: Plugin = async (input) => {
       // Best-effort — never throw from the capture path
     }
 
-    // PUT prerequisites: the task id preferentially resolved from the /complete
-    // command URL (D127) — authoritative even when the env cache is stale or
-    // corrupt — falling back to the claim env cache's TASK_ID only when the URL
-    // carries no id. URL + token resolved from $projectDir/.stride_auth.md
-    // (primary, D54) with the intercepted /complete command literals as the
-    // back-compat fallback. Missing any of them is a silent no-op (the on-disk
-    // snapshot remains the fallback for older servers).
-    const taskId = taskIdFromCommand(command) ?? envCache.TASK_ID;
+    // PUT prerequisites: the task id above, plus URL + token resolved from
+    // $projectDir/.stride_auth.md (primary, D54) with the intercepted
+    // /complete command literals as the back-compat fallback. Missing any of
+    // them is a silent no-op (the on-disk snapshot remains the fallback for
+    // older servers). (W2997) A 2xx deletes the snapshot inside the helper.
     const apiBase = await resolveStrideApiUrl(projectDir, command);
     const token = await resolveStrideApiToken(projectDir, command);
-    const httpCode = await putChangedFiles(apiBase, token, taskId, snapshot);
+    const httpCode = await putChangedFiles(
+      apiBase,
+      token,
+      taskId,
+      snapshot,
+      snapshotPath,
+    );
     // (W1094) Record the outcome after every actual PUT attempt so the
     // before_review self-heal can verify it on a fresh budget. A skipped PUT
     // (null — missing prerequisites) deliberately records nothing: missing
@@ -728,13 +746,24 @@ export const StridePlugin: Plugin = async (input) => {
   // tool.execute.after pass on the same /complete call) runs on a FRESH budget,
   // so it verifies the recorded outcome and re-captures + re-PUTs when no
   // healthy upload is on record for the current task. Best-effort: never throws.
-  async function selfHealChangedFilesUpload(command: string): Promise<void> {
+  async function selfHealChangedFilesUpload(
+    command: string,
+    hookEnv: EnvCache = {},
+  ): Promise<void> {
     await loadEnvCacheIfEmpty();
     // (D127) Prefer the id from the /complete|/mark_reviewed command URL over
     // the env cache, so a stale cache can't self-heal the wrong task; the
     // env-cache TASK_ID remains the fallback when the URL carries no id.
     const taskId = taskIdFromCommand(command) ?? envCache.TASK_ID;
     if (!taskId) return;
+
+    // (W2997, port of stride W2993) No diff for a no-review task. Not
+    // optional: the skipped finalize wrote no upload-state record, and a
+    // missing record otherwise reads as a failed upload, so the retry below
+    // would capture and send the diff anyway. The server's before_review hook
+    // env overrides the cache (as in the stride plugin), so a cached `false`
+    // with a server `true` still uploads — the server decides.
+    if (taskSkipsDiffUpload(taskId, { ...envCache, ...hookEnv })) return;
 
     // Healthy 2xx recorded for THIS task → do not re-upload (snapshot semantics
     // anchor at after_doing time; avoid pointless API load). Short-circuit
@@ -770,7 +799,13 @@ export const StridePlugin: Plugin = async (input) => {
     } catch {
       // Best-effort — never throw from the capture path
     }
-    const httpCode = await putChangedFiles(apiBase, token, taskId, snapshot);
+    const httpCode = await putChangedFiles(
+      apiBase,
+      token,
+      taskId,
+      snapshot,
+      snapshotPath,
+    );
     if (httpCode !== null) {
       await recordDiffUploadState(projectDir, taskId, httpCode, snapBase);
       // (W1658) before_review is the LAST upload retry. A non-2xx here — an
@@ -1181,7 +1216,10 @@ export const StridePlugin: Plugin = async (input) => {
       // the current task. Placed before the .stride.md early-return so it runs
       // even when there is no before_review section to execute.
       if (hookName === "before_review") {
-        await selfHealChangedFilesUpload(command);
+        await selfHealChangedFilesUpload(
+          command,
+          extractHookEnvFromResponse(responseText, "before_review"),
+        );
       }
 
       // (W2150) Record the loop state for a successful completion — the fleet

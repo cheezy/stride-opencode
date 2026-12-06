@@ -51,6 +51,16 @@ import {
 // on, with an injected fetch, for the tests that exercise it.
 process.env.STRIDE_OPENCODE_VERSION_CHECK = "0";
 
+// (W2997) A 2xx changed_files PUT now deletes the local snapshot, so tests that
+// inspect what was captured read the recorded PUT body instead of the file.
+// The body is the D61 base64 envelope around the snapshot array.
+function snapshotFromPutBody(body: string | undefined): { path: string; diff: string }[] {
+  const parsed = JSON.parse(body ?? "null") as {
+    changed_files: { encoding: string; data: string };
+  };
+  return JSON.parse(Buffer.from(parsed.changed_files.data, "base64").toString("utf8"));
+}
+
 // --- parseStrideMd tests ---
 
 describe("parseStrideMd", () => {
@@ -666,13 +676,15 @@ describe("responseHasAfterGoal", () => {
 describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
   const originalFetch = globalThis.fetch;
   let putCalls: string[] = [];
+  let putBodies: string[] = [];
   let nextStatus = 200;
 
   function stubFetch(): void {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (globalThis as any).fetch = async (url: string) => {
+    (globalThis as any).fetch = async (url: string, init?: RequestInit) => {
       if (typeof url === "string" && url.includes("/changed_files")) {
         putCalls.push(url);
+        putBodies.push(String(init?.body ?? ""));
       }
       return new Response("", { status: nextStatus });
     };
@@ -680,6 +692,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
 
   beforeEach(() => {
     putCalls = [];
+    putBodies = [];
     nextStatus = 200;
     stubFetch();
   });
@@ -732,8 +745,10 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       // path (no executeCommands), writing the snapshot, PUTting it, recording.
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
       await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
-      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(true);
+      // (W2997) The 2xx PUT deleted the local snapshot; the PUT body carries it.
+      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(false);
       expect(putCalls.length).toBe(1);
+      expect(Array.isArray(snapshotFromPutBody(putBodies[0]))).toBe(true);
       const state = readFileSync(join(dir, ".stride-diff-upload-state"), "utf8");
       expect(state).toMatch(/^task_id=42\nhttp_code=200\nbase=[0-9a-f]{40}\n$/);
     } finally {
@@ -763,7 +778,8 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       // failing after_doing gate can no longer lose the diff. Exactly one PUT
       // (the post-commands refresh is skipped because the gate failed).
       expect(putCalls.length).toBe(1);
-      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(true);
+      // (W2997) That early PUT was a 2xx, so the local snapshot is already gone.
+      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(false);
     } finally {
       cleanup(dir);
     }
@@ -1112,9 +1128,8 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       await hooks["tool.execute.before"]({
         input: { command: COMPLETE_CMD },
       });
-      const snap: { path: string }[] = JSON.parse(
-        readFileSync(join(cloneA, ".stride-changed-files.json"), "utf8"),
-      );
+      // (W2997) Read the last PUT body: a 2xx deletes the local snapshot.
+      const snap = snapshotFromPutBody(putBodies[putBodies.length - 1]);
       const paths = snap.map((e) => e.path);
       expect(paths).toContain("task.txt");
       expect(paths).not.toContain("w1678.txt");
@@ -1165,9 +1180,8 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       await hooks["tool.execute.before"]({
         input: { command: COMPLETE_CMD },
       });
-      const snap: { path: string }[] = JSON.parse(
-        readFileSync(join(work, ".stride-changed-files.json"), "utf8"),
-      );
+      // (W2997) Read the last PUT body: a 2xx deletes the local snapshot.
+      const snap = snapshotFromPutBody(putBodies[putBodies.length - 1]);
       const paths = snap.map((e) => e.path);
       // Without the once-per-window memoization the post-push refresh would
       // re-resolve against the moved origin/main, recompute the base to HEAD,
@@ -1180,6 +1194,164 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       expect(state).toContain(`base=${base}`);
     } finally {
       cleanup(root);
+    }
+  });
+
+  // --- (W2997, port of stride W2993) no diff for a no-review task ---
+
+  function claimResponse(needsReview: unknown): string {
+    return JSON.stringify({
+      data: {
+        id: 42,
+        identifier: "W42",
+        title: "T",
+        status: "in_progress",
+        needs_review: needsReview,
+      },
+    });
+  }
+
+  const SNAPSHOT = ".stride-changed-files.json";
+  const UPLOAD_STATE = ".stride-diff-upload-state";
+
+  for (const flag of [false, "0", " 'FALSE' "]) {
+    it(`W2997: needs_review ${JSON.stringify(flag)} — after_doing and the before_review self-heal send no diff and leave no snapshot or state`, async () => {
+      const dir = await initRepo();
+      try {
+        const hooks = await instantiate(dir);
+        await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(flag));
+        writeFileSync(join(dir, "tracked.txt"), "changed by the task\n");
+        // A snapshot an earlier attempt left must be removed, not uploaded.
+        writeFileSync(join(dir, SNAPSHOT), "[]\n");
+        putCalls = [];
+        writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
+        await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+        expect(putCalls.length).toBe(0);
+        expect(existsSync(join(dir, SNAPSHOT))).toBe(false);
+        expect(existsSync(join(dir, UPLOAD_STATE))).toBe(false);
+        // No state file is on record, which would otherwise read as a failed
+        // upload — the self-heal must still send nothing.
+        await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+        expect(putCalls.length).toBe(0);
+        expect(existsSync(join(dir, SNAPSHOT))).toBe(false);
+        expect(existsSync(join(dir, UPLOAD_STATE))).toBe(false);
+      } finally {
+        cleanup(dir);
+      }
+    });
+  }
+
+  for (const [label, response] of [
+    ["true", claimResponse(true)],
+    ["absent", CLAIM_RESPONSE],
+    ["an unrecognised value", claimResponse("maybe")],
+  ] as const) {
+    it(`W2997: needs_review ${label} — the diff is uploaded with the unchanged envelope and the snapshot deleted after the 2xx`, async () => {
+      const dir = await initRepo();
+      try {
+        const hooks = await instantiate(dir);
+        await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, response);
+        writeFileSync(join(dir, "tracked.txt"), "changed by the task\n");
+        putCalls = [];
+        putBodies = [];
+        writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
+        await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+        expect(putCalls.length).toBe(1);
+        expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
+        const body = JSON.parse(putBodies[0]);
+        expect(Object.keys(body)).toEqual(["changed_files"]);
+        expect(body.changed_files.encoding).toBe("base64");
+        expect(snapshotFromPutBody(putBodies[0]).map((f) => f.path)).toContain("tracked.txt");
+        expect(existsSync(join(dir, SNAPSHOT))).toBe(false);
+        expect(readFileSync(join(dir, UPLOAD_STATE), "utf8")).toContain("http_code=200");
+      } finally {
+        cleanup(dir);
+      }
+    });
+  }
+
+  it("W2997: a failed upload keeps the snapshot for the retry; the retry's 2xx deletes it", async () => {
+    const dir = await initRepo();
+    try {
+      const hooks = await instantiate(dir);
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(true));
+      writeFileSync(join(dir, "tracked.txt"), "changed by the task\n");
+      putCalls = [];
+      nextStatus = 500;
+      writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
+      await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+      expect(putCalls.length).toBeGreaterThan(0);
+      expect(existsSync(join(dir, SNAPSHOT))).toBe(true);
+      // before_review self-heal: no healthy 2xx on record → re-PUT, now 2xx.
+      putCalls = [];
+      nextStatus = 200;
+      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      expect(putCalls.length).toBe(1);
+      expect(existsSync(join(dir, SNAPSHOT))).toBe(false);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it("W2997: a false flag cached for ANOTHER task still uploads the completed task's diff", async () => {
+    const dir = await initRepo();
+    try {
+      const hooks = await instantiate(dir);
+      // The cache holds task 42's `false`; the /complete URL names task 77.
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(false));
+      putCalls = [];
+      const otherComplete =
+        'curl -X PATCH http://localhost/api/tasks/77/complete -H "Authorization: Bearer tok"';
+      writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
+      await hooks["tool.execute.before"]({ input: { command: otherComplete } });
+      expect(putCalls.length).toBe(1);
+      expect(putCalls[0]).toContain("/api/tasks/77/changed_files");
+      // And the self-heal with no state for 77 on record is not silenced either.
+      rmSync(join(dir, UPLOAD_STATE), { force: true });
+      putCalls = [];
+      await hooks["tool.execute.after"]({ input: { command: otherComplete } }, "");
+      expect(putCalls.length).toBe(1);
+      expect(putCalls[0]).toContain("/api/tasks/77/changed_files");
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it("W2997: an identifier /complete URL (D127) for the claimed task honours the skip", async () => {
+    const dir = await initRepo();
+    try {
+      const hooks = await instantiate(dir);
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(false));
+      putCalls = [];
+      const identifierComplete =
+        'curl -X PATCH http://localhost/api/tasks/W42/complete -H "Authorization: Bearer tok"';
+      writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
+      await hooks["tool.execute.before"]({ input: { command: identifierComplete } });
+      await hooks["tool.execute.after"]({ input: { command: identifierComplete } }, "");
+      expect(putCalls.length).toBe(0);
+      expect(existsSync(join(dir, SNAPSHOT))).toBe(false);
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it("W2997: the server's before_review hook env overrides a cached false — the self-heal uploads", async () => {
+    const dir = await initRepo();
+    try {
+      const hooks = await instantiate(dir);
+      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(false));
+      putCalls = [];
+      const completeResponse = JSON.stringify({
+        data: { id: 42, identifier: "W42", status: "completed" },
+        hooks: [
+          { name: "before_review", env: { TASK_ID: "42", TASK_NEEDS_REVIEW: "true" } },
+        ],
+      });
+      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, completeResponse);
+      expect(putCalls.length).toBe(1);
+      expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
+    } finally {
+      cleanup(dir);
     }
   });
 });
@@ -1324,9 +1496,16 @@ describe("StridePlugin — D65 passing-gate output → commands_output (off stde
 
 describe("StridePlugin — D95 sh -c command execution", () => {
   const originalFetch = globalThis.fetch;
+  let putCalls: string[] = [];
   beforeEach(() => {
+    putCalls = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (globalThis as any).fetch = async () => new Response("", { status: 200 });
+    (globalThis as any).fetch = async (url: string) => {
+      if (typeof url === "string" && url.includes("/changed_files")) {
+        putCalls.push(url);
+      }
+      return new Response("", { status: 200 });
+    };
   });
   afterEach(() => {
     globalThis.fetch = originalFetch;
@@ -1514,9 +1693,12 @@ describe("StridePlugin — D95 sh -c command execution", () => {
         "## after_doing\n\n```bash\ngit status --short\n```\n",
       );
       // Before D95 this threw command-not-found (the whole line was escaped
-      // into a single token). Now the gate passes.
+      // into a single token). Now the gate passes. (W2997) The passing flow
+      // reaches the capture and uploads it with a 2xx, which deletes the
+      // local snapshot — so assert on the PUT, not the file.
       await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
-      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(true);
+      expect(putCalls.length).toBeGreaterThan(0);
+      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(false);
     } finally {
       cleanup(dir);
     }
@@ -1605,8 +1787,9 @@ describe("StridePlugin — W1495 per-hook timeout enforcement", () => {
       expect(parsed.command_index).toBe(0);
       expect(parsed.budget_ms).toBe(150);
       // (W1093) The early diff capture ran BEFORE the gate hung — a timed-out
-      // gate must not lose the changed-files upload.
-      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(true);
+      // gate must not lose the changed-files upload. (W2997) That upload was a
+      // 2xx, so the local snapshot is already deleted.
+      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(false);
       expect(putCalls.length).toBe(1);
     } finally {
       cleanup(dir);
@@ -1675,13 +1858,16 @@ describe("StridePlugin — W1495 per-hook timeout enforcement", () => {
 describe("StridePlugin — W1496 env-cache persistence across restart", () => {
   const originalFetch = globalThis.fetch;
   let putCalls: string[] = [];
+  let putBodies: string[] = [];
 
   beforeEach(() => {
     putCalls = [];
+    putBodies = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (globalThis as any).fetch = async (url: string) => {
+    (globalThis as any).fetch = async (url: string, init?: RequestInit) => {
       if (typeof url === "string" && url.includes("/changed_files")) {
         putCalls.push(url);
+        putBodies.push(String(init?.body ?? ""));
       }
       return new Response("", { status: 200 });
     };
@@ -1762,9 +1948,8 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
       expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
       const state = readFileSync(join(dir, ".stride-diff-upload-state"), "utf8");
       expect(state).toMatch(/^task_id=42\nhttp_code=200\nbase=[0-9a-f]{40}\n$/);
-      const snapshot = JSON.parse(
-        readFileSync(join(dir, ".stride-changed-files.json"), "utf8"),
-      ) as { path: string }[];
+      // (W2997) A 2xx deletes the local snapshot, so read the PUT body.
+      const snapshot = snapshotFromPutBody(putBodies[0]);
       const paths = snapshot.map((f) => f.path);
       expect(paths).toContain("a.txt");
       expect(paths).toContain("b.txt");
@@ -1831,14 +2016,14 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
       await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
       // No env TASK_ID, but the /complete URL carries the authoritative id 42
       // (D127) → the PUT and upload-state record now target it instead of being
-      // skipped. The snapshot is still written as before.
+      // skipped. (W2997) The 2xx then deletes the local snapshot.
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
       const state = readFileSync(join(dir, ".stride-diff-upload-state"), "utf8");
       // No claim ran and the cache is corrupt → no TASK_BASE_REF, so the D142
       // base line is absent (resolveSnapshotBase passed through undefined).
       expect(state).toBe("task_id=42\nhttp_code=200\n");
-      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(true);
+      expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(false);
     } finally {
       cleanup(dir);
     }

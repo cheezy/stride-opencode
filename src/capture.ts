@@ -506,6 +506,12 @@ export async function resolveStrideApiToken(
  * blocking-but-not-fragile, so we warn rather than throw. (W1498) The fetch
  * carries an abort timeout so a hung server cannot stall the gate; an abort
  * takes the same transport-failure path as any other fetch error.
+ *
+ * (W2997, port of stride W2993) When `snapshotPath` is given, the local
+ * `.stride-changed-files.json` snapshot is deleted after a 2xx — the server
+ * holds the diff by then, so the working-tree copy has done its job. It is
+ * kept on every other outcome (transport failure `0`, any non-2xx) so the
+ * before_review retry still has it. Doing it here covers both callers.
  */
 export const PUT_TIMEOUT_MS = 10_000;
 
@@ -514,6 +520,7 @@ export async function putChangedFiles(
   token: string | null,
   taskId: string | null | undefined,
   files: ChangedFile[],
+  snapshotPath?: string,
 ): Promise<number | null> {
   if (!apiBase || !token || !taskId) return null;
   const url = `${apiBase.replace(/\/+$/, "")}/api/tasks/${taskId}/changed_files`;
@@ -546,6 +553,13 @@ export async function putChangedFiles(
       console.error(
         `stride-hook: changed_files upload failed (HTTP ${resp.status}) for task ${taskId}`,
       );
+    } else if (snapshotPath) {
+      // (W2997) 2xx: the server has the diff — drop the local copy.
+      try {
+        rmSync(snapshotPath, { force: true });
+      } catch {
+        // best-effort: a leftover snapshot is gitignored and cleared at claim
+      }
     }
     return resp.status;
   } catch {
@@ -553,6 +567,44 @@ export async function putChangedFiles(
     console.error(`stride-hook: changed_files upload failed for task ${taskId}`);
     return 0;
   }
+}
+
+/**
+ * (W2997, port of stride W2993 `task_skips_diff_upload`) Decide whether the
+ * changed_files capture and upload are skipped for the task being completed.
+ * A task that needs no review has no reviewer to read its diff, so no diff is
+ * captured or sent.
+ *
+ * Skips ONLY when the server-written `TASK_NEEDS_REVIEW` (the env cache from
+ * the claim response, optionally overlaid with the server's hook env for the
+ * phase — never task text) normalises to `false` or `0` AND that flag belongs
+ * to `targetTaskId`, the task being completed (the /complete URL's id, or the
+ * env-cache fallback). Normalising strips blanks and single quotes from BOTH
+ * ENDS ONLY, never the middle, then lower-cases.
+ *
+ * Everything else means upload: an absent or empty flag (an older server never
+ * sends it — treating absent as false would be a guess), any other value, and a
+ * flag cached for another task (the cache holds one last-write-wins flag, so
+ * after a nested or stale claim it can be another task's).
+ *
+ * "Belongs to" compares the target against the cached `TASK_ID` — the stride
+ * reference's check — and also against the cached `TASK_IDENTIFIER`, because
+ * this port's taskIdFromCommand also accepts an identifier URL (`W42`, D127)
+ * while TASK_ID is numeric. Both values are written by the same claim as the
+ * flag, so either match proves the flag is this task's. Pure; never throws.
+ */
+export function taskSkipsDiffUpload(
+  targetTaskId: string | null | undefined,
+  env: Record<string, string | undefined>,
+): boolean {
+  const raw = env.TASK_NEEDS_REVIEW;
+  if (!raw) return false;
+  if (!targetTaskId) return false;
+  if (env.TASK_ID !== targetTaskId && env.TASK_IDENTIFIER !== targetTaskId) {
+    return false;
+  }
+  const v = raw.replace(/^[ \t\n\r\v\f']+|[ \t\n\r\v\f']+$/g, "").toLowerCase();
+  return v === "false" || v === "0";
 }
 
 /**
