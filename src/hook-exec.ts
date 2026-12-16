@@ -67,6 +67,25 @@ export interface ExecOptions {
   killGraceMs?: number;
   /** Clock override, skill-gate DI style. */
   now?: () => number;
+  /**
+   * (W3253) Called before every command but the first, never awaited, its
+   * errors swallowed: the heartbeat between section commands. It never touches
+   * the section's output, exit code or timing.
+   */
+  beforeCommand?: (index: number) => unknown;
+}
+
+/** (W3253) Runs opts.beforeCommand for index > 0; never throws, never waits. */
+function notifyBeforeCommand(opts: ExecOptions, index: number): void {
+  if (index === 0 || !opts.beforeCommand) return;
+  try {
+    const r = opts.beforeCommand(index);
+    if (r && typeof (r as Promise<unknown>).then === "function") {
+      (r as Promise<unknown>).then(undefined, () => {});
+    }
+  } catch {
+    // never fatal to the section
+  }
 }
 
 interface CommandRunResult {
@@ -152,6 +171,7 @@ export async function executeHookCommands(
 
   for (let i = 0; i < commands.length; i++) {
     const cmd = commands[i];
+    notifyBeforeCommand(opts, i);
     const remaining = opts.budgetMs - (now() - startTime);
 
     let res: CommandRunResult;

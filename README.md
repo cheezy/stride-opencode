@@ -382,6 +382,18 @@ An outdated install keeps running old code with no visible sign: Bun installs th
 - **How to update.** Pin the release it names in `opencode.json` (`"github:cheezy/stride-opencode#vX.Y.Z"`), or remove the cached copy from OpenCode's cache under `~/.cache/opencode/` so the unpinned reference installs afresh, then restart OpenCode and repeat Step 2 from the same release. If you pinned an older release on purpose, the notice appears once per run as a reminder.
 - **Turning it off.** Set `STRIDE_OPENCODE_VERSION_CHECK=0` (also `false`, `off` or `no`) in the environment OpenCode starts from.
 
+### Claim heartbeat and the stop message
+
+While a task is claimed, the plugin tells the Stride server the agent is still working on it, so the board does not mark a busy agent stuck after 30 minutes and the server keeps extending the claim. This is the port of stride 1.95.0 (W3188, W3189); the cross-port contract is `stride/docs/porting-live-reporting.md`, and [SECURITY.md](SECURITY.md) lists exactly what is sent.
+
+- **When.** From `tool.execute.before` and `tool.execute.after` on every tool call, at most once a minute, and between the commands of a `.stride.md` section (never before its first command) once the last post is more than 60 seconds old. A single command that runs longer than 60 seconds sends nothing until it ends.
+- **What.** `POST /api/tasks/<id>/activity` to the API URL in `.stride_auth.md`, with the claim id the claim response carried (written to `.stride-env-cache` as `TASK_CLAIM_ID`), the agent name and this plugin's name and version. Nothing from the tool input, a hook's output or the task is sent. An older server sends no claim id, so nothing goes out; a server with no activity route answers 404, which is logged once.
+- **Never in the way.** The post runs in the background with a 2-second limit and is never awaited on the tool path; a failure is written to `.stride/heartbeat.log` and never fails or slows a tool call or a hook.
+- **The stop message.** When a heartbeat gets a 409 with `claim_released`, `claim_expired` or `not_claim_holder`, the heartbeat stops for that claim and the fixed line `this task is no longer yours - stop and run the next-task step` is added, once, to the end of the next ordinary tool result, so the agent stops working a task that is no longer its own. Nothing from the server's response is added to it. Any other 409 stops the heartbeat with no message.
+- **Turning it off.** Set `STRIDE_LIVE_REPORTING` to `0`, `false`, `off` or `no`, or put a line `live_reporting: off` in `.stride.md` outside a code fence.
+
+**What this runtime cannot do as stride does.** OpenCode has no PostToolUse JSON channel with separate `additionalContext` and `systemMessage` fields, so the stop message is appended to the text of the next tool result instead, the same carrier as the plugin update notice. It is never attached to a Stride API call's output (anything under `/api/tasks` or `/api/agent`, whose reply the agent parses as JSON) or to a result with no text; it waits on disk for the next usable result. Whether `tool.execute.after` fires for a failed tool call is up to the host, so the message may wait for the next one that completes.
+
 ### `.stride.md` parser rules
 
 - Only the first ```` ```bash ```` block per section is executed

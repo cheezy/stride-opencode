@@ -175,3 +175,88 @@ describe("executeHookCommands — timeout enforcement", () => {
     expect(result.budget_ms).toBe(5000);
   });
 });
+
+// --- W3253: the heartbeat between section commands ---
+
+describe("executeHookCommands — beforeCommand (W3253)", () => {
+  let dir: string;
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "stride-oc-hookexec-hb-"));
+  });
+  afterEach(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best-effort */
+    }
+  });
+
+  it("is called before every command but the first, in order", async () => {
+    const seen: number[] = [];
+    const result = await executeHookCommands("after_doing", ["echo a", "echo b", "echo c"], {
+      cwd: dir,
+      env,
+      budgetMs: 5000,
+      killGraceMs: 100,
+      beforeCommand: (i) => {
+        seen.push(i);
+      },
+    });
+    expect(result.status).toBe("success");
+    expect(seen).toEqual([1, 2]);
+  });
+
+  it("is never called for a one-command section", async () => {
+    const seen: number[] = [];
+    await executeHookCommands("before_doing", ["echo a"], {
+      cwd: dir,
+      env,
+      budgetMs: 5000,
+      killGraceMs: 100,
+      beforeCommand: (i) => {
+        seen.push(i);
+      },
+    });
+    expect(seen).toEqual([]);
+  });
+
+  it("a throwing or rejecting callback changes neither the output nor the exit code", async () => {
+    const throwing = await executeHookCommands("after_doing", ["echo a", "echo b"], {
+      cwd: dir,
+      env,
+      budgetMs: 5000,
+      killGraceMs: 100,
+      beforeCommand: () => {
+        throw new Error("boom");
+      },
+    });
+    expect(throwing.status).toBe("success");
+    expect(throwing.commands_output?.map((o) => o.stdout)).toEqual(["a\n", "b\n"]);
+
+    const rejecting = await executeHookCommands("after_doing", ["echo a", "exit 3"], {
+      cwd: dir,
+      env,
+      budgetMs: 5000,
+      killGraceMs: 100,
+      beforeCommand: () => Promise.reject(new Error("boom")),
+    });
+    expect(rejecting.status).toBe("failed");
+    expect(rejecting.exit_code).toBe(3);
+    expect(rejecting.command_index).toBe(1);
+  });
+
+  it("is never awaited: a callback that never settles does not delay the section", async () => {
+    const before = Date.now();
+    const result = await executeHookCommands("after_doing", ["true", "true"], {
+      cwd: dir,
+      env,
+      budgetMs: 5000,
+      killGraceMs: 100,
+      beforeCommand: () => new Promise(() => {}),
+    });
+    expect(result.status).toBe("success");
+    expect(Date.now() - before).toBeLessThan(2000);
+  });
+});

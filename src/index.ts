@@ -38,8 +38,11 @@ import { downloadAttachments, removeAttachments } from "./attachments";
 import {
   checkPluginCurrent,
   versionCheckEnabled,
+  readInstalledVersion,
+  versionText,
   type PackageJsonReader,
 } from "./version-check";
+import { maybeHeartbeat, takeStopNotice, plainClaimId } from "./heartbeat";
 
 // Re-export parser functions for backwards compatibility
 export { parseStrideMd, buildCommandList, buildCommandList as filterCommands, type HookName } from "./parser";
@@ -575,8 +578,55 @@ export const StridePlugin: Plugin = async (input) => {
       timeoutMs?: number;
     };
   };
+  // (W3253) Test-only injection for the claim heartbeat, same cast. Production
+  // uses the global fetch, the real clock and process.env.
+  const { heartbeat: heartbeatInject } = input as unknown as {
+    heartbeat?: {
+      fetch?: typeof globalThis.fetch;
+      now?: () => number;
+      timeoutMs?: number;
+      env?: Record<string, string | undefined>;
+      pluginVersion?: string | null;
+    };
+  };
   const projectDir = worktree || directory;
   let envCache: EnvCache = {};
+
+  // (W3253) The plugin's own version for the heartbeat's `client` field, read
+  // once. Null leaves `client` out of the body, as stride does.
+  let heartbeatPluginVersion: string | null = null;
+  if (heartbeatInject && "pluginVersion" in heartbeatInject) {
+    heartbeatPluginVersion = heartbeatInject.pluginVersion ?? null;
+  } else {
+    try {
+      const v = readInstalledVersion();
+      heartbeatPluginVersion = v ? versionText(v) : null;
+    } catch {
+      heartbeatPluginVersion = null;
+    }
+  }
+
+  // (W3253, port of stride W3188) Fire one heartbeat if one is due. Never
+  // awaited and never throws: a heartbeat must not block, slow or fail a tool
+  // call or a hook. It reads nothing from any tool input or output.
+  function fireHeartbeat(): void {
+    try {
+      const pending = maybeHeartbeat({
+        root: projectDir,
+        env: heartbeatInject?.env ?? process.env,
+        now: heartbeatInject?.now ?? Date.now,
+        fetch:
+          heartbeatInject?.fetch ??
+          (((...args: Parameters<typeof globalThis.fetch>) =>
+            globalThis.fetch(...args)) as typeof globalThis.fetch),
+        timeoutMs: heartbeatInject?.timeoutMs,
+        pluginVersion: heartbeatPluginVersion,
+      });
+      if (pending) pending.then(undefined, () => {});
+    } catch {
+      // never fatal
+    }
+  }
   const snapshotPath = `${projectDir}/.stride-changed-files.json`;
   // (D142) The trust-guard judgment for the snapshot base is resolved ONCE per
   // task window and memoized. The early after_doing capture (before the section
@@ -862,6 +912,9 @@ export const StridePlugin: Plugin = async (input) => {
       env: childEnv,
       budgetMs: resolveHookTimeoutMs(hookName, hookTimeoutsMs),
       killGraceMs,
+      // (W3253) No tool call happens while a section runs, so heartbeat
+      // between its commands (never before the first) when one is due.
+      beforeCommand: () => fireHeartbeat(),
     });
   }
 
@@ -979,6 +1032,23 @@ export const StridePlugin: Plugin = async (input) => {
     }
   }
 
+  // (W3253, port of stride W3189) Hand a pending stop notice to the model once,
+  // by appending stride's fixed text to this tool's result. OpenCode has no
+  // PostToolUse JSON channel, so the result text is the carrier, as for the
+  // version notice. A Stride API call (whose reply is parsed as JSON) or a
+  // result with no text is not a usable carrier: the notice stays on disk for
+  // the next one. Runs before the due and opt-out checks of the heartbeat.
+  function deliverStopNotice(toolInput: unknown, toolOutput: unknown): void {
+    try {
+      if (isStrideApiCall(toolInput) || !hasTextOutput(toolOutput)) return;
+      const text = takeStopNotice(projectDir);
+      if (text === null) return;
+      toolOutput.output = `${toolOutput.output}\n\n${text}`;
+    } catch {
+      // never fatal to the tool call
+    }
+  }
+
   return {
     // (W2152) Loop continuation — advisory, OFF unless STRIDE_OPENCODE_ADVISORY
     // is explicitly enabled.
@@ -1043,6 +1113,10 @@ export const StridePlugin: Plugin = async (input) => {
     },
 
     "tool.execute.before": async (input, output) => {
+      // (W3253) The heartbeat goes first, before any early return, and reads
+      // neither argument. Fire-and-forget.
+      fireHeartbeat();
+
       // --- Skill-activation gate ---
       // Block direct activation of internal Stride sub-skills unless the
       // stride-workflow orchestrator wrote the activation marker. Non-skill
@@ -1115,6 +1189,9 @@ export const StridePlugin: Plugin = async (input) => {
 
     "tool.execute.after": async (input, output) => {
       deliverVersionNotice(input, output);
+      // (W3253) Deliver a stop notice from an earlier 409, then heartbeat.
+      deliverStopNotice(input, output);
+      fireHeartbeat();
 
       const command = extractCommand(input);
       if (!command) return;
@@ -1178,6 +1255,28 @@ export const StridePlugin: Plugin = async (input) => {
         const { HOOK_NAME: _ephemeralHookName, ...persistable } =
           extractHookEnvFromResponse(responseText, "before_doing");
         Object.assign(envCache, persistable);
+        // (W3253, port of stride W3188) TASK_CLAIM_ID from the claim response's
+        // ROOT `claim_id`, a sibling of `data` and `hook`. Read from THIS call's
+        // own output, never `responseText` (canonical-file-first, the D226
+        // trap), and only when the response's `data.id` is the task TASK_ID
+        // names. Anything else writes no key, so a server hook env can never
+        // supply one and an older server's claim gets no heartbeat.
+        delete envCache.TASK_CLAIM_ID;
+        try {
+          const claimRoot = peelPayloadRoot(coerceOutputText(output));
+          const claimId = plainClaimId(claimRoot?.claim_id);
+          const claimData = claimRoot?.data as { id?: unknown } | undefined;
+          if (
+            claimId !== null &&
+            envCache.TASK_ID !== undefined &&
+            claimData &&
+            String(claimData.id) === envCache.TASK_ID
+          ) {
+            envCache.TASK_CLAIM_ID = String(claimId);
+          }
+        } catch {
+          // never fatal: no claim id means no heartbeat
+        }
         // Clear any stale changed-files snapshot and upload-state from a prior
         // task (W1094 — a stale 2xx would suppress the new task's self-heal).
         await clearStaleSnapshot();
