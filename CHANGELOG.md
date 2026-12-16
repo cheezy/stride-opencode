@@ -24,7 +24,18 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
-## [Unreleased]
+## [1.46.0] - 2026-12-16
+
+### Added — the claim heartbeat and the 409 stop message (W3253, a port of stride W3188 and W3189)
+
+- **A claimed task heartbeats.** New `src/heartbeat.ts` posts `POST /api/tasks/<id>/activity` at most once a minute from `tool.execute.before` and `tool.execute.after`, with stride's exact request: `Content-Type: application/json`, `User-Agent: curl/8.0 (stride-heartbeat)`, the bearer token from `.stride_auth.md`, and the compact body `{"claim_id":N,"agent_name":"A","events":[{"step":"heartbeat"}],"client":{"plugin":"stride-opencode","version":"V"}}` built by hand in that key order (`agent_name` and `client` are left out outside their charsets). A heartbeat is due when `.stride/.heartbeat-last` is missing, junk, in the future or more than 60 seconds old (exactly 60 is not due); the stamp is written through a temp file and a rename before the post, and nothing is sent when it cannot be written. The post uses `fetch` with an AbortController at 2 seconds, follows no redirect, and is never awaited on the tool path. It sends nothing without `.stride.md`, the env cache, a numeric `TASK_ID` and `TASK_CLAIM_ID`, or a valid API URL (https, or http to exactly `localhost` or `127.0.0.1`) and token. It never reads the tool input or output.
+- **TASK_CLAIM_ID.** The claim path writes the claim response's root `claim_id` into `.stride-env-cache` when it is a positive integer and the response's `data.id` is the task `TASK_ID` names. It is read from the claim call's own output, never the canonical response file, and never from the server's hook env. An older server sends none, so no heartbeat goes out.
+- **Between hook commands.** `executeHookCommands` takes an optional `beforeCommand` callback, called before every command but the first, never awaited, its errors swallowed; the plugin passes the heartbeat, so a long `.stride.md` section keeps the task's signal fresh.
+- **Responses.** A 2xx is logged only when `directive` is not `null`; a 404 is logged once; any other failure or a timeout is logged every time, to `.stride/heartbeat.log` (rotated past 64 KiB) with fixed fields only. A 409 stops the heartbeat for that task and claim.
+- **The stop message.** A 409 with `claim_released`, `claim_expired` or `not_claim_holder` leaves `.stride/.heartbeat-notice`; the next `tool.execute.after` with a text result that is not a Stride API call takes it by renaming it and appends stride's fixed line, `this task is no longer yours - stop and run the next-task step`, once. A notice from an older claim is dropped. Nothing from the server's response reaches the message. OpenCode has no PostToolUse JSON channel, so the tool result is the carrier.
+- **Opt-out.** `STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or a `live_reporting: off` line in `.stride.md` outside a code fence.
+- **Docs and tests.** A README section, a new `SECURITY.md`, `src/heartbeat.test.ts` (the module, with stride's body and stop-message bytes as literals and a check against `../stride/hooks/stride-hook.sh` when that checkout is present), `src/heartbeat-plugin.test.ts` (the plugin wiring) and new `beforeCommand` cases in `src/hook-exec.test.ts`.
+- **How it was tested.** No `bun` binary was available, so the three suites ran under node 26 with a small stand-in for `bun:test` and the Bun APIs: `src/heartbeat.test.ts` 41 pass, `src/heartbeat-plugin.test.ts` 17 pass, `src/hook-exec.test.ts` 16 pass. `src/heartbeat.ts` passed a strict `tsc` check on its own; the full-project typecheck was not run, and the plugin was not run in a live OpenCode session.
 
 ### Changed
 
