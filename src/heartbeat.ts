@@ -53,16 +53,22 @@ export const NOTIFY_CODES: readonly string[] = [
 /** heartbeat.log is rotated once to heartbeat.log.1 past this many bytes. */
 export const LOG_ROTATE_BYTES = 65_536;
 
-const ENV_CACHE = ".stride-env-cache";
-const STRIDE_MD = ".stride.md";
+export const ENV_CACHE = ".stride-env-cache";
+export const STRIDE_MD = ".stride.md";
 const AUTH_FILE = ".stride_auth.md";
 const STATE_DIR = ".stride";
 const STAMP = "heartbeat-last";
 const STOPPED = ".heartbeat-stopped";
+/**
+ * (W3265, port of stride W3261) The task:claim pair a proven completion
+ * recorded. That pair is then no claim, so the cache kept for after_goal sends
+ * the session signal instead of a heartbeat whose 409 would stop the agent.
+ */
+export const COMPLETED = ".heartbeat-completed";
 const NOTICE = ".heartbeat-notice";
 const SEEN_404 = ".heartbeat-404";
 const LOG = "heartbeat.log";
-const RESPONSE_READ_CAP = 65_536;
+export const RESPONSE_READ_CAP = 65_536;
 
 export interface HeartbeatDeps {
   /** The project root: where .stride.md, .stride-env-cache and .stride/ live. */
@@ -84,11 +90,11 @@ export interface CacheIds {
   agent: string;
 }
 
-function stateDir(root: string): string {
+export function stateDir(root: string): string {
   return join(root, STATE_DIR);
 }
 
-function stampPath(root: string): string {
+export function stampPath(root: string): string {
   return join(stateDir(root), `.${STAMP}`);
 }
 
@@ -254,7 +260,7 @@ export function heartbeatLog(root: string, fields: string, nowMs: number): void 
   }
 }
 
-function readFirstLine(path: string): string | null {
+export function readFirstLine(path: string): string | null {
   try {
     return (readFileSync(path, "utf8").split("\n")[0] ?? "").replace(/\r$/, "");
   } catch {
@@ -440,8 +446,7 @@ function gatherHeartbeat(
   if (!dueNow(deps, nowSec)) return null;
   const { root } = deps;
   const ids = readCacheIds(root);
-  if (!ids || !idsValid(ids.tid, ids.cid)) return null;
-  if (readFirstLine(join(stateDir(root), STOPPED)) === `${ids.tid}:${ids.cid}`) return null;
+  if (!ids || !isClaimed(root, ids)) return null;
   let strideMd = "";
   try {
     strideMd = readFileSync(join(root, STRIDE_MD), "utf8");
@@ -451,6 +456,21 @@ function gatherHeartbeat(
   if (liveReportingFileOff(strideMd)) return null;
   const auth = readAuth(root);
   return auth ? { ids, auth } : null;
+}
+
+/**
+ * (W3265, port of stride W3261) The no-claim rule. A claim is held only while
+ * the cache names a numeric task:claim pair (at most 18 digits each) that no
+ * 409 stopped (.heartbeat-stopped) and no proven completion recorded
+ * (.heartbeat-completed). With a claim only the heartbeat goes out; without
+ * one only the session signal.
+ */
+export function isClaimed(root: string, ids: CacheIds | null): boolean {
+  if (!ids || !idsValid(ids.tid, ids.cid)) return false;
+  const pair = `${ids.tid}:${ids.cid}`;
+  if (readFirstLine(join(stateDir(root), STOPPED)) === pair) return false;
+  if (readFirstLine(join(stateDir(root), COMPLETED)) === pair) return false;
+  return true;
 }
 
 /**

@@ -394,6 +394,20 @@ While a task is claimed, the plugin tells the Stride server the agent is still w
 
 **What this runtime cannot do as stride does.** OpenCode has no PostToolUse JSON channel with separate `additionalContext` and `systemMessage` fields, so the stop message is appended to the text of the next tool result instead, the same carrier as the plugin update notice. It is never attached to a Stride API call's output (anything under `/api/tasks` or `/api/agent`, whose reply the agent parses as JSON) or to a result with no text; it waits on disk for the next usable result. Whether `tool.execute.after` fires for a failed tool call is up to the host, so the message may wait for the next one that completes.
 
+### The session signal between tasks
+
+While no task is claimed, the plugin tells the Stride server the session is still alive, so `/agents` shows it **Between tasks** rather than Idle. This is the port of stride 1.96.0 (W3261); the cross-port contract is the session-signal part of `stride/docs/porting-live-reporting.md`, and [SECURITY.md](SECURITY.md) lists exactly what is sent.
+
+- **When.** On the same events as the heartbeat — `tool.execute.before`, `tool.execute.after` and between a `.stride.md` section's commands — at most once a minute, on its own stamp (`.stride/.session-signal-last`). While a task is claimed only the heartbeat goes out; while none is, only the signal.
+- **What.** `POST /api/agent_sessions/signal` with the heartbeat's headers and the compact body `{"session_key":"<64 hex>","agent_name":"<agent>","activity":"after_goal","client":{"plugin":"stride-opencode","version":"<v>"}}`. `agent_name` is sent only when `.stride-env-cache` still names one; `activity` only from the runner of an `after_review` or `after_goal` section, never from a tool call, so an inherited `HOOK_NAME` can never name one.
+- **The session key.** The SHA-256 hex of the session id OpenCode passes as the top-level `sessionID` of a tool hook's input. The raw id is never sent or stored, and the tool arguments are never read for it. Only the hash is kept, in `.stride/.session-key`, which a section's commands read because they have no hook input. The file is written only in a project that has `.stride.md`, never through a symlink, and only when the key changes.
+- **No session id.** A tool call whose input carries no usable `sessionID` (1 to 64 characters of `A-Z a-z 0-9 _ . : -`) writes no key, and with no key nothing is sent. OpenCode sets no session-id environment variable, so none is read; `CLAUDE_SESSION_ID` belongs to another runtime and is ignored.
+- **Subagents.** A subagent runs in a child session that OpenCode creates with a `parentID`. The plugin notes those ids from `session.created` events, and a child session's tool calls keep the parent's key rather than becoming a session of their own. A child session whose creation event the plugin did not see is treated as a session of its own.
+- **After a completion.** A successful `/complete` records the claim it ended in `.stride/.heartbeat-completed`, and that claim then counts as no claim. So the cache kept for `after_goal` sends the session signal, not a heartbeat whose 409 would hand the agent the stop message. A failed completion (a 422, an unparsable body, another task's id) records nothing, and the next claim heartbeats again.
+- **Failures.** The post runs in the background with a 2-second limit and is never awaited. A 404 (an older server) is logged once; a timeout, 401, 403, 409, 422 or 429 is logged every time to `.stride/heartbeat.log` as a `signal` line. A signal never stops anything and never produces the stop message.
+- **Turning it off.** The heartbeat's opt-outs turn it off too: `STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or a `live_reporting: off` line in `.stride.md` outside a code fence. With no `.stride_auth.md`, or a plain-http URL that is not `localhost` or `127.0.0.1`, nothing is sent.
+- **Two sessions in one directory.** They share `.stride/.session-key`, so the most recent tool call's session is the one the signal reports.
+
 ### `.stride.md` parser rules
 
 - Only the first ```` ```bash ```` block per section is executed

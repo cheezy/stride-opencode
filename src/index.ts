@@ -42,7 +42,14 @@ import {
   versionText,
   type PackageJsonReader,
 } from "./version-check";
-import { maybeHeartbeat, takeStopNotice, plainClaimId } from "./heartbeat";
+import { takeStopNotice, plainClaimId } from "./heartbeat";
+import {
+  maybeLiveReport,
+  recordCompletedClaim,
+  topLevelSessionId,
+  writeSessionKey,
+  type SignalActivity,
+} from "./session-signal";
 
 // Re-export parser functions for backwards compatibility
 export { parseStrideMd, buildCommandList, buildCommandList as filterCommands, type HookName } from "./parser";
@@ -609,9 +616,11 @@ export const StridePlugin: Plugin = async (input) => {
   // (W3253, port of stride W3188) Fire one heartbeat if one is due. Never
   // awaited and never throws: a heartbeat must not block, slow or fail a tool
   // call or a hook. It reads nothing from any tool input or output.
-  function fireHeartbeat(): void {
+  // (W3265, port of stride W3261) With no claim it sends the session signal
+  // instead; `activity` is passed only by the section runner, in-process.
+  function fireHeartbeat(activity?: SignalActivity): void {
     try {
-      const pending = maybeHeartbeat({
+      const pending = maybeLiveReport({
         root: projectDir,
         env: heartbeatInject?.env ?? process.env,
         now: heartbeatInject?.now ?? Date.now,
@@ -621,8 +630,36 @@ export const StridePlugin: Plugin = async (input) => {
             globalThis.fetch(...args)) as typeof globalThis.fetch),
         timeoutMs: heartbeatInject?.timeoutMs,
         pluginVersion: heartbeatPluginVersion,
-      });
+      }, activity);
       if (pending) pending.then(undefined, () => {});
+    } catch {
+      // never fatal
+    }
+  }
+
+  // (W3265) Child sessions (a subagent's session, which OpenCode creates with
+  // a parentID) never become sessions of their own: their tool calls keep the
+  // parent's key. Filled from session.created events; bounded.
+  const childSessions = new Set<string>();
+  function noteChildSession(event: { type?: string; properties?: Record<string, unknown> }): void {
+    try {
+      if (event?.type !== "session.created") return;
+      const info = event.properties?.info as { id?: unknown; parentID?: unknown } | undefined;
+      if (typeof info?.id !== "string" || typeof info.parentID !== "string" || !info.parentID) return;
+      if (childSessions.size >= 1024) childSessions.clear();
+      childSessions.add(info.id);
+    } catch {
+      // never fatal
+    }
+  }
+
+  // (W3265) Store the SHA-256 of this tool call's top-level sessionID for the
+  // session signal. Never the tool arguments; never the raw id.
+  function noteSessionKey(toolInput: unknown): void {
+    try {
+      const id = topLevelSessionId(toolInput);
+      if (id === null || childSessions.has(id)) return;
+      writeSessionKey(projectDir, id);
     } catch {
       // never fatal
     }
@@ -914,7 +951,11 @@ export const StridePlugin: Plugin = async (input) => {
       killGraceMs,
       // (W3253) No tool call happens while a section runs, so heartbeat
       // between its commands (never before the first) when one is due.
-      beforeCommand: () => fireHeartbeat(),
+      // (W3265) after_review and after_goal name their activity in the signal.
+      beforeCommand: () =>
+        fireHeartbeat(
+          hookName === "after_review" || hookName === "after_goal" ? hookName : undefined,
+        ),
     });
   }
 
@@ -1064,6 +1105,7 @@ export const StridePlugin: Plugin = async (input) => {
     // .catch, an escaping rejection becomes an unhandled rejection in the host
     // process rather than a no-op.
     event: async ({ event }: { event: { type?: string; properties?: Record<string, unknown> } }) => {
+      noteChildSession(event);
       const sessionId =
         typeof event?.properties?.sessionID === "string" ? event.properties.sessionID : "";
       // Tracks whether THIS invocation made the reservation. Releasing
@@ -1114,7 +1156,9 @@ export const StridePlugin: Plugin = async (input) => {
 
     "tool.execute.before": async (input, output) => {
       // (W3253) The heartbeat goes first, before any early return, and reads
-      // neither argument. Fire-and-forget.
+      // neither argument. Fire-and-forget. (W3265) Only the top-level
+      // sessionID is read, for the session signal's key.
+      noteSessionKey(input);
       fireHeartbeat();
 
       // --- Skill-activation gate ---
@@ -1191,6 +1235,7 @@ export const StridePlugin: Plugin = async (input) => {
       deliverVersionNotice(input, output);
       // (W3253) Deliver a stop notice from an earlier 409, then heartbeat.
       deliverStopNotice(input, output);
+      noteSessionKey(input);
       fireHeartbeat();
 
       const command = extractCommand(input);
@@ -1366,6 +1411,11 @@ export const StridePlugin: Plugin = async (input) => {
           // file named after the numeric id is found too.
           if (fields) {
             const completed = taskDataFrom(fieldsSource);
+            // (W3265, port of stride W3261) The claim this proven completion
+            // ended is no claim from now on, so the cache kept for after_goal
+            // sends the session signal, never a heartbeat whose 409 would hand
+            // the agent the stop message.
+            recordCompletedClaim(projectDir, completed);
             await removeTaskFile(projectDir, completed);
             // (W2530) The attachments directory shares the task file's
             // proven-completion lifetime: a 422 or unproven body removes
