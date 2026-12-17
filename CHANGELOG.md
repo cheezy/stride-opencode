@@ -24,6 +24,20 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.47.0] - 2026-12-17
+
+### Added — the session signal between tasks (W3265, a port of stride W3261)
+
+- **A session between tasks signals.** New `src/session-signal.ts` posts `POST /api/agent_sessions/signal` at most once a minute while no task is claimed, so `/agents` shows the session Between tasks rather than Idle. The body is stride's compact, hand-built `{"session_key":"<64 hex>","agent_name":"A","activity":"after_goal","client":{"plugin":"stride-opencode","version":"V"}}` in that key order, with the heartbeat's headers, its 2-second never-awaited post and its own stamp, `.stride/.session-signal-last` (exactly 60 seconds is not due; the stamp is written before the post, and nothing is sent when it cannot be).
+- **The no-claim rule.** `isClaimed` in `src/heartbeat.ts`: a claim is held only while the env cache names a numeric `TASK_ID` and `TASK_CLAIM_ID` that neither `.stride/.heartbeat-stopped` nor `.stride/.heartbeat-completed` records. With a claim only the heartbeat goes out; without one only the signal.
+- **After a completion.** A proven `/complete` (the same proof the loop state uses, and `data.id` equal to the cache's `TASK_ID`) writes `.stride/.heartbeat-completed`, so the cache kept for `after_goal` sends the signal and never a heartbeat whose 409 would hand the agent the stop message. A 422, an unparsable body or another task's id writes nothing; a new claim heartbeats again.
+- **The session key.** The SHA-256 hex of the top-level `sessionID` OpenCode passes to the tool hooks — never the tool arguments, never `CLAUDE_SESSION_ID`. Only the hash is stored, in `.stride/.session-key`, written only in a project with `.stride.md`, never through a symlink and only when it changes. A child session (one `session.created` reports with a `parentID`) keeps its parent's key.
+- **Activity.** The section runner names `after_review` or `after_goal` between that section's commands; a tool call names none.
+- **Responses.** A 404 is logged once (`.stride/.session-signal-404`, cleared by a 2xx); a timeout, 401, 403, 409, 422 or 429 is logged every time as a `signal` line in `.stride/heartbeat.log`. A signal never writes a stop notice.
+- **Opt-out.** The heartbeat's: `STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or `live_reporting: off` in `.stride.md` outside a code fence.
+- **Docs and tests.** README and `SECURITY.md` sections; `src/session-signal.test.ts` (the module, with stride's body bytes as literals and a check against `../stride/hooks/stride-hook.sh` when that checkout is present) and `src/session-signal-plugin.test.ts` (the plugin wiring, its seven integration tests named as the task's behaviour matrix names them). Each new guard and each new unit test's behaviour was broken on purpose and the named test seen to fail, then restored; a docs test checks the README, `SECURITY.md` and CHANGELOG name the session signal's route, body, key and opt-outs as the porting guide does.
+- **How it was tested.** No `bun` or `tsc` binary was available, so every suite ran under node 26 with a stand-in for `bun:test` and the Bun APIs: all 23 `src/*.test.ts` files pass, among them `src/session-signal.test.ts` and `src/session-signal-plugin.test.ts`. A cached `tsc` 7.0.2 without the `@types/node` and OpenCode packages checked the changed files strict: no error beyond the missing `node:` modules and the untyped plugin hook parameters `src/index.ts` already had. The plugin was not run in a live OpenCode session.
+
 ## [1.46.0] - 2026-12-16
 
 ### Added — the claim heartbeat and the 409 stop message (W3253, a port of stride W3188 and W3189)
