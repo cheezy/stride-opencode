@@ -1137,7 +1137,7 @@ An empty result means local `main` is level with the remote — the push landed.
 
 ### Clearing the Orchestrator Activation Marker
 
-When the workflow finally stops -- because there are no more tasks, the user halts the loop, `needs_review=true` puts the task into human review, or an unrecoverable error aborts -- clear the marker. **In continuous mode a wait is not a stop:** an empty Ready column and a task awaiting review are waits, so clear the marker only when the user stops the loop or a session-wide error ends it — a skipped task is not a stop either ([optional-continuous-mode.md](optional-continuous-mode.md)):
+When the workflow finally stops -- because there are no more tasks, the user halts the loop, `needs_review=true` puts the task into human review, or an unrecoverable error aborts -- clear the marker. **In continuous mode a wait is not a stop:** an empty Ready column and a task awaiting review are waits, so clear the marker only when the user stops the loop or one of the exits in its § Errors and stopping ends it — a skipped task is not a stop either ([optional-continuous-mode.md](optional-continuous-mode.md)):
 
 ```bash
 PROJECT_DIR="${OPENCODE_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$(pwd)}}"

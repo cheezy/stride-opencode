@@ -99,7 +99,7 @@ bash "$SKILL_DIR/stride-skip-list.sh" clear                       # prints clear
 
 ### The activation marker during waits
 
-The plugin's skill gate treats `.stride/.orchestrator_active` as stale four hours after its `started_at`, and a long continuous run easily passes that. So **the wait script rewrites the marker's `started_at` before every poll** — only when the marker already exists, keeping `session_id` and `pid`, and never through a symlinked `.stride/`. It never creates the marker. **A wait is not a stop:** while the mode is on, do not clear the marker at an empty Ready column or a task awaiting review. Clear it only when the loop really ends — on stop, or a session-wide error — as Step 9 says. A skipped task (§ A task the loop cannot finish) is not an end.
+The plugin's skill gate treats `.stride/.orchestrator_active` as stale four hours after its `started_at`, and a long continuous run easily passes that. So **the wait script rewrites the marker's `started_at` before every poll** — only when the marker already exists, keeping `session_id` and `pid`, and never through a symlinked `.stride/`. It never creates the marker. **A wait is not a stop:** while the mode is on, do not clear the marker at an empty Ready column or a task awaiting review. Clear it only when the loop really ends — on stop, or one of the exits § Errors and stopping names — as Step 9 says. A skipped task (§ A task the loop cannot finish) is not an end.
 
 ### Stopping
 
@@ -186,7 +186,7 @@ Rework from **Step 4** with the review notes in hand (`GET /api/tasks/<IDENTIFIE
 
 #### Errors and stopping
 
-**The loop never stops on its own; only the user stops it.** The other exits are a session-wide error, one that would stop every task, not only this one; a skip that could not be made safely (the helper printed `not added`, or a stash failed or left a tree dirty — § A task the loop cannot finish); and a wait the host killed twice (§ The wait loop). For each: run `stride-continuous.sh off`, clear the activation marker, report the line in one sentence, and stop.
+**The loop never stops on its own; only the user stops it.** The other exits are a session-wide error, one that would stop every task, not only this one; a skip that could not be made safely (the helper printed `not added`, or a stash failed or left a tree dirty — § A task the loop cannot finish); and a wait the host killed twice (§ The wait loop). For each: run `stride-continuous.sh off` (`stop` for the wait the host killed, as § The wait loop says), clear the activation marker, report the line in one sentence, and stop.
 
 | The wait prints | Do |
 |---|---|

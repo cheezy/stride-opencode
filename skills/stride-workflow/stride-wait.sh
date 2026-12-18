@@ -319,8 +319,9 @@ poll_once() {
     case "$EXCL" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789,]*) EXCL='' ;; esac
     [ -z "$EXCL" ] || _path="$_path&exclude=$EXCL"
   fi
-  # The hold is timed from here, after the skip-list helper calls, so their
-  # time never reads as a server hold (W3329).
+  # The hold is timed from here, after the skip list's exclude call, so its
+  # time never reads as a server hold (W3329). The list check on a returned
+  # identifier runs after the response and still falls inside the window.
   POLL_START=$SECONDS
   http_get "$_path" "$_max"
   case "$CODE" in
