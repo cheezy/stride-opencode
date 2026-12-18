@@ -69,6 +69,23 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5));
 }
 
+/** The heartbeat posts only, without the step events (W3334). */
+function heartbeats(): { url: string; body: string }[] {
+  return posts.filter((p) => p.body.includes('"step":"heartbeat"'));
+}
+
+/**
+ * (W3334) Claims, then lets the claim's own step event settle and clears it:
+ * an accepted step post refreshes the heartbeat stamp, so the stamp is removed
+ * to start each heartbeat case from no stamp, as before the step events.
+ */
+async function claimed(hooks: Hooks, fields: Record<string, unknown> = { claim_id: 777 }): Promise<void> {
+  await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(fields));
+  await settle();
+  posts = [];
+  rmSync(join(dir, ".stride", ".heartbeat-last"), { force: true });
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "stride-oc-hbplugin-"));
   writeStrideMd();
@@ -136,8 +153,7 @@ describe("TASK_CLAIM_ID from the claim response", () => {
 describe("heartbeat on tool calls", () => {
   it("a tool call while a task is claimed posts one heartbeat, without waiting for it", async () => {
     const hooks = await instantiate();
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
-    posts = [];
+    await claimed(hooks);
     let release: () => void = () => {};
     hold = new Promise<void>((r) => (release = r));
     const toolInput = { tool: "bash", input: { command: `echo "Authorization: Bearer leaked_secret"` } };
@@ -156,7 +172,7 @@ describe("heartbeat on tool calls", () => {
 
   it("posts again once 60 seconds have passed", async () => {
     const hooks = await instantiate();
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    await claimed(hooks);
     await hooks["tool.execute.before"]({ tool: "read" }, {});
     clock += 60_000;
     await hooks["tool.execute.before"]({ tool: "read" }, {});
@@ -187,7 +203,7 @@ describe("the stop message", () => {
   for (const code of ["claim_released", "claim_expired", "not_claim_holder"]) {
     it(`a 409 ${code} appends the fixed text to the next tool result, once`, async () => {
       const hooks = await instantiate();
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+      await claimed(hooks);
       status = 409;
       errorCode = code;
       await hooks["tool.execute.before"]({ tool: "read" }, {});
@@ -215,7 +231,7 @@ describe("the stop message", () => {
 
   it("another 409 code gives no message", async () => {
     const hooks = await instantiate();
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    await claimed(hooks);
     status = 409;
     errorCode = "task_not_in_progress";
     await hooks["tool.execute.before"]({ tool: "read" }, {});
@@ -227,7 +243,7 @@ describe("the stop message", () => {
 
   it("a notice from an older claim is dropped after a reclaim", async () => {
     const hooks = await instantiate();
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    await claimed(hooks);
     status = 409;
     errorCode = "claim_released";
     await hooks["tool.execute.before"]({ tool: "read" }, {});
@@ -246,20 +262,30 @@ describe("between hook commands", () => {
   it("a section heartbeats between its commands, never before the first", async () => {
     writeStrideMd(["true", "true"]);
     const hooks = await instantiate();
+    // (W3334) Hold the claim's step event, so its 2xx does not refresh the
+    // heartbeat stamp before the section runs.
+    let release: () => void = () => {};
+    hold = new Promise<void>((r) => (release = r));
     await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    release();
     await settle();
     // The post-tool heartbeat ran before the claim wrote the cache, so the
-    // only post is the one between the section's two commands.
-    expect(posts.length).toBe(1);
-    expect(posts[0].body).toContain('"claim_id":777');
+    // only heartbeat is the one between the section's two commands.
+    expect(heartbeats().length).toBe(1);
+    expect(heartbeats()[0].body).toContain('"claim_id":777');
   });
 
   it("a one-command section sends nothing", async () => {
     writeStrideMd(["true"]);
     const hooks = await instantiate();
+    // (W3334) Hold the claim's step event, so its 2xx does not refresh the
+    // heartbeat stamp: a heartbeat before the first command would then be due.
+    let release: () => void = () => {};
+    hold = new Promise<void>((r) => (release = r));
     await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    release();
     await settle();
-    expect(posts.length).toBe(0);
+    expect(heartbeats().length).toBe(0);
   });
 
   it("a 409 during a section never fails it and is delivered on the next tool call", async () => {
@@ -267,9 +293,13 @@ describe("between hook commands", () => {
     status = 409;
     errorCode = "claim_expired";
     const hooks = await instantiate();
+    // (W3334) Hold the claim's step event so its 409 lands after the section.
+    let release: () => void = () => {};
+    hold = new Promise<void>((r) => (release = r));
     await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    release();
     await settle();
-    expect(posts.length).toBe(1);
+    expect(heartbeats().length).toBe(1);
     const out = { output: "x" };
     await hooks["tool.execute.after"]({ tool: "read" }, out);
     expect(out.output).toBe(`x\n\n${STOP_NOTICE}`);
@@ -282,6 +312,6 @@ describe("between hook commands", () => {
     const hooks = await instantiate();
     await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
     await settle();
-    expect(posts.length).toBe(0);
+    expect(heartbeats().length).toBe(0);
   });
 });

@@ -290,11 +290,29 @@ include `changed_files`. For older Stride deployments that still expect
 [Per-File Diff Capture (Optional)](#per-file-diff-capture-optional) section
 below for the legacy inline-cat pattern.
 
+**Write `workflow_steps` to the outcomes file first (W3334).** Before the
+curl, write `$PROJECT_DIR/.stride/.outcomes-<IDENTIFIER>.json` with your
+file-editing tool: one JSON object, `{"workflow_steps": [ ... ]}`, holding the
+six entries exactly as you will send them. The stem is the task identifier
+when it is a plain 1-64 character `[A-Za-z0-9_-]` token, else the numeric task
+id. The curl reads the array back with `--slurpfile oc`, so no skip `reason`
+travels through a shell literal, and the plugin's `tool.execute.before` pass
+reads the same file, once `## after_doing` has passed, to send the live step
+events: complete started, and one skipped event per `explorer`, `planner`,
+`implementation` or `reviewer` entry with `dispatched: false` (see the
+README's "The step events"). Write it only where `.stride/` is a real
+directory and nothing, or a file you wrote for this completion, sits at that
+path. A missing file makes `jq` fail, so the request goes out with no body and
+is refused, rather than sent without `workflow_steps`. Delete the file after a
+`2xx`.
+
 ```bash
+PROJECT_DIR="${OPENCODE_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$(pwd)}}"
 curl -X PATCH "$STRIDE_API_URL/api/tasks/$TASK_ID/complete" \
   -H "Authorization: Bearer $STRIDE_API_TOKEN" \
   -H 'Content-Type: application/json' \
   -d "$(jq -n \
+    --slurpfile oc "$PROJECT_DIR/.stride/.outcomes-<IDENTIFIER>.json" \
     --arg agent_name 'OpenCode' \
     --arg skills_version '1.25.0' \
     --arg notes 'All tests passing. PR #123 created.' \
@@ -315,14 +333,7 @@ curl -X PATCH "$STRIDE_API_URL/api/tasks/$TASK_ID/complete" \
        before_review_result: {exit_code: 0, output: "...", duration_ms: 2340},
        explorer_result: {dispatched: false, reason: "self_reported_exploration", summary: "..."},
        reviewer_result: {dispatched: false, reason: "self_reported_review", summary: "..."},
-       workflow_steps: [
-         {name: "explorer", dispatched: true, duration_ms: 12450},
-         {name: "planner", dispatched: true, duration_ms: 8200},
-         {name: "implementation", dispatched: true, duration_ms: 1820000},
-         {name: "reviewer", dispatched: true, duration_ms: 15300},
-         {name: "after_doing", dispatched: true, duration_ms: 45678},
-         {name: "before_review", dispatched: true, duration_ms: 2340}
-       ]
+       workflow_steps: $oc[0].workflow_steps
      }')"
 ```
 

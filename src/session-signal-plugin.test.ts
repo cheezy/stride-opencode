@@ -169,6 +169,9 @@ describe("the session signal through the plugin", () => {
     const hooks = await instantiate();
     await claim(hooks);
     posts = [];
+    // (W3334) The claim's accepted step event refreshed the heartbeat stamp;
+    // start the heartbeat count from no stamp.
+    rmSync(join(dir, ".stride", ".heartbeat-last"), { force: true });
     await toolCall(hooks);
     expect(activities().length).toBe(1);
     expect(signals().length).toBe(0);

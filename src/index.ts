@@ -42,7 +42,14 @@ import {
   versionText,
   type PackageJsonReader,
 } from "./version-check";
-import { takeStopNotice, plainClaimId } from "./heartbeat";
+import { takeStopNotice, plainClaimId, type HeartbeatDeps } from "./heartbeat";
+import {
+  agentStepPost,
+  agentStepPre,
+  dispatchArgs,
+  postStepClaim,
+  postStepComplete,
+} from "./step-events";
 import {
   maybeLiveReport,
   recordCompletedClaim,
@@ -618,20 +625,52 @@ export const StridePlugin: Plugin = async (input) => {
   // call or a hook. It reads nothing from any tool input or output.
   // (W3265, port of stride W3261) With no claim it sends the session signal
   // instead; `activity` is passed only by the section runner, in-process.
+  function heartbeatDeps(): HeartbeatDeps {
+    return {
+      root: projectDir,
+      env: heartbeatInject?.env ?? process.env,
+      now: heartbeatInject?.now ?? Date.now,
+      fetch:
+        heartbeatInject?.fetch ??
+        (((...args: Parameters<typeof globalThis.fetch>) =>
+          globalThis.fetch(...args)) as typeof globalThis.fetch),
+      timeoutMs: heartbeatInject?.timeoutMs,
+      pluginVersion: heartbeatPluginVersion,
+    };
+  }
+
   function fireHeartbeat(activity?: SignalActivity): void {
     try {
-      const pending = maybeLiveReport({
-        root: projectDir,
-        env: heartbeatInject?.env ?? process.env,
-        now: heartbeatInject?.now ?? Date.now,
-        fetch:
-          heartbeatInject?.fetch ??
-          (((...args: Parameters<typeof globalThis.fetch>) =>
-            globalThis.fetch(...args)) as typeof globalThis.fetch),
-        timeoutMs: heartbeatInject?.timeoutMs,
-        pluginVersion: heartbeatPluginVersion,
-      }, activity);
+      const pending = maybeLiveReport(heartbeatDeps(), activity);
       if (pending) pending.then(undefined, () => {});
+    } catch {
+      // never fatal
+    }
+  }
+
+  // (W3334, port of stride W3274) The explorer, planner and reviewer step
+  // events around a subagent dispatch through OpenCode's `task` tool. Only the
+  // `subagent_type` argument and the call's `callID` are read; never the
+  // prompt or description. Fire-and-forget and never throws.
+  function fireAgentStep(phase: "pre" | "post", toolInput: unknown, toolOutput: unknown): void {
+    try {
+      if (extractToolName(toolInput) !== "task") return;
+      const deps = heartbeatDeps();
+      const args = phase === "pre" ? dispatchArgs(toolInput, toolOutput) : dispatchArgs(toolInput, undefined);
+      const pending =
+        phase === "pre" ? agentStepPre(deps, args, toolInput) : agentStepPost(deps, args, toolInput);
+      if (pending) pending.then(undefined, () => {});
+    } catch {
+      // never fatal
+    }
+  }
+
+  // (W3334, port of stride W3273) Complete started and the skipped steps,
+  // once ## after_doing has passed, awaited (bounded) so the post lands while
+  // the claim is still held. Never throws.
+  async function sendCompleteStarted(command: string): Promise<void> {
+    try {
+      await postStepComplete(heartbeatDeps(), command);
     } catch {
       // never fatal
     }
@@ -1174,6 +1213,9 @@ export const StridePlugin: Plugin = async (input) => {
         }
       }
 
+      // (W3334) A subagent dispatch's started event, once the gate let it run.
+      fireAgentStep("pre", input, output);
+
       // Extract command from tool input
       const command = extractCommand(input);
       if (!command) return;
@@ -1189,7 +1231,10 @@ export const StridePlugin: Plugin = async (input) => {
       // .stride.md has no after_doing commands, we still need to write the
       // diff snapshot so the upcoming /complete curl picks it up inline.
       if (commands.length === 0) {
-        if (hookName === "after_doing") await finalizeAfterDoing(command);
+        if (hookName === "after_doing") {
+          await finalizeAfterDoing(command);
+          await sendCompleteStarted(command);
+        }
         return;
       }
 
@@ -1228,6 +1273,9 @@ export const StridePlugin: Plugin = async (input) => {
       // capture above. Fire-and-forget PUT to the Stride server (G162 + G174).
       if (hookName === "after_doing") {
         await finalizeAfterDoing(command);
+        // (W3334) after_doing passed: complete started goes out now, before
+        // the completion request, never after it.
+        await sendCompleteStarted(command);
       }
     },
 
@@ -1237,6 +1285,8 @@ export const StridePlugin: Plugin = async (input) => {
       deliverStopNotice(input, output);
       noteSessionKey(input);
       fireHeartbeat();
+      // (W3334) A subagent dispatch's finished event. Never reads the output.
+      fireAgentStep("post", input, undefined);
 
       const command = extractCommand(input);
       if (!command) return;
@@ -1333,6 +1383,17 @@ export const StridePlugin: Plugin = async (input) => {
         // cache that was previously memory-only.
         if (envExtracted) {
           await writeEnvCache(projectDir, envCache);
+          // (W3334, port of stride W3273) claim finished, in the background,
+          // only when this claim's own response proved the task and its claim
+          // id (TASK_CLAIM_ID is written only then).
+          if (envCache.TASK_ID && envCache.TASK_CLAIM_ID) {
+            try {
+              const pending = postStepClaim(heartbeatDeps(), envCache.TASK_ID, envCache.TASK_CLAIM_ID);
+              if (pending) pending.then(undefined, () => {});
+            } catch {
+              // never fatal
+            }
+          }
         }
         // (W2300) Save the claimed task to .stride/.task-<stem>.json. The data
         // comes from THIS call's own output and never from `responseText`:

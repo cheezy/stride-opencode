@@ -208,13 +208,21 @@ export function readAuth(root: string): { url: string; token: string } | null {
 /**
  * The request body: compact JSON in stride's fixed key order, built by hand.
  * agent_name and client are left out, never escaped, outside their charsets.
+ * (W3334, port of stride W3273) `events`, optional, is the events list without
+ * its brackets, for a step event; the heartbeat passes none and its bytes are
+ * unchanged.
  */
-export function buildBody(cid: string, agent: string, version: string | null): string {
+export function buildBody(
+  cid: string,
+  agent: string,
+  version: string | null,
+  events = '{"step":"heartbeat"}',
+): string {
   let body = `{"claim_id":${cid}`;
   if (agent !== "" && agent.length <= 255 && /^[A-Za-z0-9 ._:()/+-]+$/.test(agent)) {
     body += `,"agent_name":"${agent}"`;
   }
-  body += `,"events":[{"step":"heartbeat"}]`;
+  body += `,"events":[${events}]`;
   if (version && version.length <= 40 && /^[A-Za-z0-9.+-]+$/.test(version)) {
     body += `,"client":{"plugin":"${HEARTBEAT_PLUGIN}","version":"${version}"}`;
   }
@@ -282,6 +290,11 @@ export function errorCodeOf(text: string): string {
  * (a transport error or the timeout); `clientExit` mirrors curl's exit code so
  * the log lines read like stride's (0 an HTTP answer, 28 the timeout, 7 any
  * other transport failure).
+ *
+ * (W3334, port of stride W3273) `label`, optional, is the step a step event
+ * reports: its log lines name it (`task=<id> step=<label>`), and an accepted
+ * step post also refreshes the heartbeat stamp, since it proved the claim alive
+ * just as a heartbeat would.
  */
 export function handleResponse(
   root: string,
@@ -291,16 +304,22 @@ export function handleResponse(
   text: string,
   clientExit: number,
   nowMs: number,
+  label = "",
 ): void {
   try {
     const err = errorCodeOf(text);
-    if (status >= 200 && status <= 299) return on2xx(root, tid, status, text, nowMs);
-    if (status === 404) return on404(root, tid, err, nowMs);
-    if (status === 409) return on409(root, tid, cid, err, nowMs);
+    const who = label ? `${tid} step=${label}` : tid;
+    if (status >= 200 && status <= 299) {
+      on2xx(root, who, status, text, nowMs);
+      if (label) writeAtomic(stampPath(root), `${Math.floor(nowMs / 1000)}\n`);
+      return;
+    }
+    if (status === 404) return on404(root, who, err, nowMs);
+    if (status === 409) return on409(root, tid, cid, err, nowMs, who);
     const code = status >= 100 && status <= 599 ? String(status) : "000";
     heartbeatLog(
       root,
-      `task=${tid} http=${code} curl_exit=${clientExit}${err ? ` error=${err}` : ""}`,
+      `task=${who} http=${code} curl_exit=${clientExit}${err ? ` error=${err}` : ""}`,
       nowMs,
     );
   } catch {
@@ -336,7 +355,14 @@ function on404(root: string, tid: string, err: string, nowMs: number): void {
 
 // The claim is gone: stop for this task:claim pair. The three claim-gone codes
 // also leave a notice the next tool result carries to the model.
-function on409(root: string, tid: string, cid: string, err: string, nowMs: number): void {
+function on409(
+  root: string,
+  tid: string,
+  cid: string,
+  err: string,
+  nowMs: number,
+  who = tid,
+): void {
   const dir = stateDir(root);
   try {
     mkdirSync(dir, { recursive: true });
@@ -351,7 +377,7 @@ function on409(root: string, tid: string, cid: string, err: string, nowMs: numbe
   } catch {
     // best effort
   }
-  heartbeatLog(root, `task=${tid} http=409 error=${err || "conflict"} stopped`, nowMs);
+  heartbeatLog(root, `task=${who} http=409 error=${err || "conflict"} stopped`, nowMs);
 }
 
 /**
@@ -364,6 +390,7 @@ export async function postHeartbeat(
   cid: string,
   body: string,
   auth: { url: string; token: string },
+  label = "",
 ): Promise<void> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs ?? HEARTBEAT_TIMEOUT_MS);
@@ -396,7 +423,7 @@ export async function postHeartbeat(
     clearTimeout(timer);
   }
   try {
-    handleResponse(deps.root, tid, cid, status, text, clientExit, deps.now());
+    handleResponse(deps.root, tid, cid, status, text, clientExit, deps.now(), label);
   } catch {
     // never fatal
   }

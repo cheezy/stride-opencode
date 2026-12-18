@@ -409,6 +409,30 @@ While no task is claimed, the plugin tells the Stride server the session is stil
 - **Turning it off.** The heartbeat's opt-outs turn it off too: `STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or a `live_reporting: off` line in `.stride.md` outside a code fence. With no `.stride_auth.md`, or a plain-http URL that is not `localhost` or `127.0.0.1`, nothing is sent.
 - **Two sessions in one directory.** They share `.stride/.session-key`, so the most recent tool call's session is the one the signal reports.
 
+### The step events
+
+While you hold a claim, the plugin also tells Stride which workflow step the agent is in, so its live card on `/agents` shows the current step and the time in it (W3334, a port of stride 1.97.0's W3273 and W3274; the contract is sections 21 to 26 of stride's `docs/porting-live-reporting.md`). The code is `src/step-events.ts`.
+
+- **When.** Three moments:
+  - **Claim.** After a claim whose own response proved the task and carried a `claim_id`, `tool.execute.after` sends `{"step":"claim","state":"finished"}` in the background, before `## before_doing` runs.
+  - **Complete.** Once `## after_doing` has passed on a completion call (or the section is empty), `tool.execute.before` sends `{"step":"complete","state":"started"}` and one `{"step":…,"state":"skipped"}` event for each `workflow_steps` entry with `dispatched: false` among `explorer`, `planner`, `implementation` and `reviewer`, in one request, awaited for at most about 2 seconds so it lands while the claim is still held. Each skipped event carries its `reason_code` only when it is one of the six codes, and its `reason` cut to 200 code points. A failing `## after_doing` sends nothing.
+  - **A subagent dispatch.** OpenCode runs a subagent through its `task` tool, and `tool.execute.before` and `tool.execute.after` fire around that call. A dispatch of `task-explorer` or `task-reviewer` (or `stride:task-explorer`, `stride:task-reviewer` or `Plan`) sends `{"step":"explorer"|"planner"|"reviewer","state":"started"}` before it runs and `{…,"state":"finished","duration_ms":N}` after it returns. Any other agent, or no claim, sends nothing. This plugin's planner is an inline step, so a planner event goes out only when a `Plan` subagent is dispatched; otherwise the planner shows as skipped at completion.
+- **What.** `POST /api/tasks/<id>/activity` with the heartbeat's headers, token handling and hosts, and the body `{"claim_id":<n>,"events":[…],"client":{"plugin":"stride-opencode","version":"<v>"}}`; no `agent_name`.
+- **Which task.** The task and claim id come from `.stride-env-cache`. The documented completion URL carries its task id in a shell variable (`$TASK_ID`), so for that variable the id is read from the cache; a literal numeric id in the URL must match it, and any other segment (an identifier such as `W47`, another variable) sends nothing.
+- **Where the skipped steps come from.** The plugin cannot read a body built by `jq` inside the command, so it reads `workflow_steps` from `.stride/.outcomes-<IDENTIFIER>.json` (else `.outcomes-<id>.json`), the file the completing skill writes and merges into the body with `--slurpfile oc`. A missing or symlinked file sends `complete started` alone, and a symlinked `.stride/` sends no step event at all: no marker, stamp or outcomes file is written or read through it.
+- **Hook steps are never sent.** `before_doing`, `after_doing`, `before_review` and `after_review` are never sent, even as skipped: the server refuses a whole request holding one with `422`.
+- **What is read from a dispatch.** Only the `subagent_type` argument and the call's `callID`, each checked against a fixed charset. The prompt, the description and the tool's output are never read, written or sent, and `callID` is only a local file key.
+- **Once each.** Each claim and complete step is sent once per claim (`.stride/.step-sent.<task>.<claim>.<step>`, created exclusively). A dispatch's start time sits in `.stride/.agent-step.*` until its finished event takes it; a dispatch whose `tool.execute.after` never fires leaves its stamp, which the next claim removes.
+- **Never in the way.** Every step post has the heartbeat's 2-second limit and never fails or blocks a tool call; only the completion's is awaited. Failures go to `.stride/heartbeat.log` as lines tagged `step=<name>`; a `409` stops the pair as the heartbeat's does, and an older server's `404` is logged once. An accepted step post refreshes the heartbeat's stamp, as it proves the claim alive.
+- **Opting out.** The heartbeat's opt-outs (`STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or a `live_reporting: off` line in `.stride.md`) turn the step events off too.
+- **No task-runner.** This plugin has no task-runner agent, so stride's rule that a runner claims as `<dispatcher> (stride:task-runner)` and the `dispatcher_agent_name` field (porting guide section 25) do not apply.
+
+What this runtime cannot promise:
+
+- **The `task` tool's hook shape is assumed, not measured.** The plugin reads `subagent_type` from the before event's `output.args` (else the input's `args`) and the id from the input's `callID`, the shape OpenCode's plugin types declare. If a host passes them elsewhere, dispatches send nothing and only the claim and complete events reach the board. When the after event carries no arguments, the step is found from the stamp its `callID` left.
+- **No call id.** A dispatch with no usable `callID` uses the key `_`: no sent marker, and the last start stamp wins.
+- A completion command whose `## after_doing` passes but whose request then never runs still sends `complete started`.
+
 ### `.stride.md` parser rules
 
 - Only the first ```` ```bash ```` block per section is executed

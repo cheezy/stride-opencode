@@ -1,6 +1,6 @@
 # Security Model
 
-This document describes what the **stride-opencode** plugin sends over the network for its claim heartbeat and its session signal, for a reviewer deciding whether to install it. Every claim is backed by the plugin's own code: [`src/heartbeat.ts`](src/heartbeat.ts), which holds the heartbeat, [`src/session-signal.ts`](src/session-signal.ts), which holds the session signal, and [`src/index.ts`](src/index.ts) and [`src/hook-exec.ts`](src/hook-exec.ts), which call it.
+This document describes what the **stride-opencode** plugin sends over the network for its claim heartbeat, its session signal and its step events, for a reviewer deciding whether to install it. Every claim is backed by the plugin's own code: [`src/heartbeat.ts`](src/heartbeat.ts), which holds the heartbeat, [`src/session-signal.ts`](src/session-signal.ts), which holds the session signal, [`src/step-events.ts`](src/step-events.ts), which holds the step events, and [`src/index.ts`](src/index.ts) and [`src/hook-exec.ts`](src/hook-exec.ts), which call it.
 
 ## Trust boundary
 
@@ -32,6 +32,17 @@ While no task is claimed, the plugin posts at most once a minute, on the same ev
 - **Local files** under `.stride/`: `.session-key` (the 64-hex hash, written only in a project with `.stride.md` and never through a symlink), `.session-signal-last` (a timestamp), `.session-signal-404`, and `.heartbeat-completed` (the task and claim ids a successful completion ended). Log lines go to `heartbeat.log` with fixed fields only.
 - **What reaches the model:** nothing. A signal never writes a stop notice.
 - **Opt-out:** the heartbeat's opt-outs turn it off too.
+
+## The step events
+
+While a task is claimed, the plugin posts step events (W3334, a port of stride W3273 and W3274): `claim` finished after a claim, `complete` started and the skipped steps just before a completion, and `explorer`, `planner` or `reviewer` started and finished around a `task` tool dispatch. The code is [`src/step-events.ts`](src/step-events.ts).
+
+- **Request:** `POST /api/tasks/<id>/activity` with the heartbeat's headers, hosts, token handling and 2-second limit, made in-process with `fetch`, and the body `{"claim_id":<n>,"events":[…],"client":{"plugin":"stride-opencode","version":"<v>"}}`.
+- **The prompt is never read.** For a `task` tool call the plugin reads only the `subagent_type` argument and the call's `callID`, each checked against a fixed charset; the prompt, the description and the tool's output never reach a variable, a file or a request. The completion's skipped steps are read from `workflow_steps` in `.stride/.outcomes-<stem>.json` (name, `dispatched`, `reason_code` and `reason`, cut to 200 code points); that `reason` is the only free text a step post carries.
+- **Never sent:** the prompt, the `callID`, the command, the agent name, hook output, file contents or diffs, and never a hook step.
+- **Local files:** `.stride/.step-sent.*` (empty markers) and `.stride/.agent-step.*` (a start time in milliseconds). Nothing is read or written through a symlinked `.stride/`: no marker, stamp or outcomes file, so no step event is sent. A symlinked outcomes file or stamp is never read. Log lines are tagged `step=<name>` and carry fixed fields only; never a body, a reason or the token.
+- **What reaches the model:** nothing beyond the heartbeat's stop message after a `409`. The step events never throw and never print.
+- **Opt-out:** the heartbeat's opt-outs turn them off too.
 
 ## Other network calls
 

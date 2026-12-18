@@ -24,6 +24,17 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.49.0] - 2026-12-18
+
+### Added — step events (W3334, a port of stride W3273 and W3274)
+
+- **Step events.** While a task is claimed, the plugin posts step events to `POST /api/tasks/:id/activity`, so an OpenCode agent's live card on `/agents` shows its current step and the time in it. After a claim whose own response proved the task and carried a `claim_id`, `tool.execute.after` sends `{"step":"claim","state":"finished"}` in the background. Once `## after_doing` has passed on a completion call, `tool.execute.before` sends `{"step":"complete","state":"started"}` and one skipped event per `workflow_steps` entry with `dispatched: false` among `explorer`, `planner`, `implementation` and `reviewer`, awaited for at most about 2 seconds so it lands while the claim is held; it never sends a hook step, which the server refuses with `422`, keeps a `reason_code` only when it is one of the six codes and cuts `reason` to 200 code points. The documented completion URL carries the task id in a shell variable, so the id comes from `.stride-env-cache`, and the skipped steps come from `.stride/.outcomes-<stem>.json`, which the completing skill now writes and merges into the body with `--slurpfile oc`. A `task` tool dispatch of `task-explorer` or `task-reviewer` (or `stride:task-explorer`, `stride:task-reviewer` or `Plan`) sends `started` before it runs and `finished` with `duration_ms` after it returns. Only the `subagent_type` argument and the call's `callID` are read, charset-checked; the prompt is never read, written or sent. The `task` tool's hook shape is assumed, not measured. Step bodies carry no agent name, and log lines are tagged `step=<name>`; an accepted step post refreshes the heartbeat stamp. This plugin has no task-runner agent, so stride's dispatcher-name rule (porting guide section 25) does not apply. The new `src/step-events.ts` holds the events and `src/step-events.test.ts` covers them, checking the bytes against stride's own functions when `../stride` and `jq` are present. README and SECURITY.md describe the events.
+
+### Changed
+
+- **The completing skill writes `workflow_steps` to `.stride/.outcomes-<IDENTIFIER>.json`** and the completion curl reads it with `--slurpfile oc`; `stride-workflow`'s field table says so.
+- **The heartbeat helpers take a step.** `buildBody` takes an optional events list and `postHeartbeat`/`handleResponse` an optional step label; the heartbeat's own bytes and log lines are unchanged. The heartbeat-on-tool-call and stop-message tests now claim through a `claimed()` helper that lets the claim's step event settle and clears the posts and the heartbeat stamp, and three between-commands tests hold that post and count heartbeats only, and one session-signal plugin test clears the stamp, since an accepted step post refreshes it.
+
 ## [1.48.0] - 2026-12-18
 
 ### Added — continuous mode skips a task it cannot finish and goes on (W3329, a port of stride W3323 and the skip-list half of W3324)

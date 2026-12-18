@@ -1,0 +1,677 @@
+// (W3334) The step events — the port of stride 1.97.0 (W3273, W3274), sections
+// 21 to 26 of stride/docs/porting-live-reporting.md. The unit cases cover
+// src/step-events.ts; the plugin cases drive tool.execute.before/after with an
+// injected fetch, clock and environment, as heartbeat-plugin.test.ts does.
+// Nothing here reaches a network.
+
+import { describe, expect, it, beforeEach, afterEach } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { $ } from "bun";
+import { StridePlugin } from "./index";
+import {
+  MAX_SKIPPED,
+  agentStepEvent,
+  agentStepName,
+  clampDuration,
+  completeTarget,
+  cutCodePoints,
+  jqString,
+  readCallId,
+  readDispatchType,
+  skippedEvents,
+  takeStamp,
+} from "./step-events";
+
+// No stale-install lookup from these instances (see index.test.ts).
+process.env.STRIDE_OPENCODE_VERSION_CHECK = "0";
+
+const TOKEN = "stride_test_tok";
+const NOW_MS = 1_800_000_000_000;
+const CLAIM_CMD = "curl -X POST http://localhost/api/tasks/claim";
+const COMPLETE_CMD =
+  'curl -X PATCH "$STRIDE_API_URL/api/tasks/$TASK_ID/complete" -d @payload.json | tee .stride/.last-api-response.json';
+const ACTIVITY_URL = "https://stride.example.com/api/tasks/42/activity";
+const CLIENT = '"client":{"plugin":"stride-opencode","version":"1.49.0"}';
+const STRIDE_HOOK = join(import.meta.dirname, "..", "..", "stride", "hooks", "stride-hook.sh");
+
+type Hooks = {
+  "tool.execute.before": (i: unknown, o?: unknown) => Promise<void>;
+  "tool.execute.after": (i: unknown, o?: unknown) => Promise<void>;
+};
+
+let dir = "";
+let posts: { url: string; body: string; ua: string; auth: string }[] = [];
+let status = 200;
+let errorCode = "";
+let hold: Promise<void> | null = null;
+let clock = NOW_MS;
+
+async function fakeFetch(url: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const headers = (init?.headers ?? {}) as Record<string, string>;
+  posts.push({
+    url: String(url),
+    body: String(init?.body ?? ""),
+    ua: headers["User-Agent"] ?? "",
+    auth: headers.Authorization ?? "",
+  });
+  if (hold) {
+    // A hanging server: answers only when released, or never; the abort
+    // signal still ends the request, as a real fetch does.
+    await Promise.race([
+      hold,
+      new Promise<void>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted")))),
+    ]);
+  }
+  const body = errorCode ? `{"error":"${errorCode}"}` : '{"accepted":1,"directive":null}';
+  return new Response(body, { status });
+}
+
+async function instantiate(env: Record<string, string> = {}, timeoutMs?: number): Promise<Hooks> {
+  return (await StridePlugin({
+    directory: dir,
+    worktree: dir,
+    $,
+    heartbeat: {
+      fetch: fakeFetch as typeof globalThis.fetch,
+      now: () => clock,
+      env,
+      timeoutMs,
+      pluginVersion: "1.49.0",
+    },
+  } as never)) as Hooks;
+}
+
+function claimResponse(claimId: number | null = 777): string {
+  return JSON.stringify({
+    data: { id: 42, identifier: "W42", title: "T", status: "in_progress" },
+    hook: { name: "before_doing", env: { TASK_NEEDS_REVIEW: "false" } },
+    ...(claimId === null ? {} : { claim_id: claimId }),
+  });
+}
+
+function writeStrideMd(extra = ""): void {
+  writeFileSync(join(dir, ".stride.md"), `${extra}## before_doing\n\n## after_doing\n\n## before_review\n`);
+}
+
+/** Let fire-and-forget posts settle. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5));
+}
+
+/** The step-event posts only, without the heartbeats and session signals. */
+function steps(): { url: string; body: string; ua: string; auth: string }[] {
+  return posts.filter((p) => p.url.endsWith("/activity") && !p.body.includes('"step":"heartbeat"'));
+}
+
+async function claim(hooks: Hooks, claimId: number | null = 777): Promise<void> {
+  await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(claimId));
+  await settle();
+}
+
+async function complete(hooks: Hooks, command = COMPLETE_CMD): Promise<void> {
+  await hooks["tool.execute.before"]({ tool: "bash", input: { command } }, { args: { command } });
+}
+
+function writeOutcomes(stem: string, workflowSteps: unknown[]): void {
+  mkdirSync(join(dir, ".stride"), { recursive: true });
+  writeFileSync(join(dir, ".stride", `.outcomes-${stem}.json`), JSON.stringify({ workflow_steps: workflowSteps }));
+}
+
+const SECRET_PROMPT = "Authorization: Bearer leaked_secret_in_prompt";
+
+/** A `task` tool call's before and after events, as OpenCode passes them. */
+async function dispatch(
+  hooks: Hooks,
+  type: string | undefined,
+  callID: string | undefined = "call_1",
+  advanceMs = 1_500,
+): Promise<void> {
+  const args: Record<string, unknown> = { description: "explore", prompt: SECRET_PROMPT };
+  if (type !== undefined) args.subagent_type = type;
+  const input: Record<string, unknown> = { tool: "task", sessionID: "ses_1" };
+  if (callID !== undefined) input.callID = callID;
+  await hooks["tool.execute.before"](input, { args });
+  clock += advanceMs;
+  await hooks["tool.execute.after"](input, { title: "t", output: SECRET_PROMPT, metadata: {} });
+  await settle();
+}
+
+/** Forget every claim: the state directory and the env cache. */
+function reset(): void {
+  rmSync(join(dir, ".stride"), { recursive: true, force: true });
+  rmSync(join(dir, ".stride-env-cache"), { force: true });
+}
+
+function strideFiles(): string[] {
+  try {
+    return readdirSync(join(dir, ".stride"));
+  } catch {
+    return [];
+  }
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "stride-oc-steps-"));
+  writeStrideMd();
+  writeFileSync(
+    join(dir, ".stride_auth.md"),
+    `- **API URL:** \`https://stride.example.com\`\n- **API Token:** \`${TOKEN}\`\n`,
+  );
+  posts = [];
+  status = 200;
+  errorCode = "";
+  hold = null;
+  clock = NOW_MS;
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("step-events units", () => {
+  it("maps exactly the explorer, planner and reviewer subagent types", () => {
+    expect(agentStepName("stride:task-explorer")).toBe("explorer");
+    expect(agentStepName("task-explorer")).toBe("explorer");
+    expect(agentStepName("Plan")).toBe("planner");
+    expect(agentStepName("stride:task-reviewer")).toBe("reviewer");
+    expect(agentStepName("task-reviewer")).toBe("reviewer");
+    for (const other of ["general", "explore", "plan", "PLAN", "Task-Explorer", "task-decomposer", ""]) {
+      expect(agentStepName(other)).toBeNull();
+    }
+  });
+
+  it("reads only subagent_type and callID, each in its charset", () => {
+    expect(readDispatchType({ subagent_type: "task-explorer" })).toBe("task-explorer");
+    expect(readDispatchType({ subagent_type: "bad type" })).toBe("");
+    expect(readDispatchType({ subagent_type: "x".repeat(65) })).toBe("");
+    expect(readDispatchType({ subagent_type: 7 })).toBe("");
+    expect(readDispatchType(null)).toBe("");
+    expect(readCallId({ callID: "call_AB-9" })).toBe("call_AB-9");
+    expect(readCallId({ callID: "call.1" })).toBe("");
+    expect(readCallId({ callID: "a/b" })).toBe("");
+    expect(readCallId({})).toBe("");
+  });
+
+  it("names the completion's task only from $TASK_ID or a literal numeric id", () => {
+    expect(completeTarget(COMPLETE_CMD)).toBe("cache");
+    expect(completeTarget("curl -X PATCH https://h/api/tasks/${TASK_ID}/complete")).toBe("cache");
+    expect(completeTarget('curl -X PATCH "https://h/api/tasks/"$TASK_ID"/complete"')).toBe("cache");
+    expect(completeTarget("curl -X PATCH https://h/api/tasks/42/complete?response_view=slim")).toBe("42");
+    expect(completeTarget("curl -X PATCH https://h/api/tasks/W42/complete")).toBeNull();
+    expect(completeTarget("curl -X PATCH https://h/api/tasks/$OTHER/complete")).toBeNull();
+    expect(completeTarget("curl -X PATCH https://h/api/tasks/42/mark_reviewed")).toBeNull();
+  });
+
+  it("builds agent events in the fixed key order and clamps durations", () => {
+    expect(agentStepEvent("planner", "started")).toBe('{"step":"planner","state":"started"}');
+    expect(agentStepEvent("planner", "finished", 12)).toBe('{"step":"planner","state":"finished","duration_ms":12}');
+    expect(clampDuration(-5)).toBe(0);
+    expect(clampDuration(3_000_000_000)).toBe(2_147_483_647);
+    expect(clampDuration(2_147_483_647)).toBe(2_147_483_647);
+    expect(clampDuration(2_147_483_648)).toBe(2_147_483_647);
+    expect(clampDuration(Number.NaN)).toBe(0);
+  });
+
+  it("escapes as jq does and cuts by code point", () => {
+    expect(jqString('q"b\\n\nt\tc\u0001d\u007f/\u2028\u00e9')).toBe(
+      '"q\\"b\\\\n\\nt\\tc\\u0001d\\u007f/\u2028\u00e9"',
+    );
+    expect(jqString("a\uD800b")).toBe('"a\uFFFDb"');
+    expect(cutCodePoints("\u00e9\u{1F600}".repeat(125), 200)).toBe("\u00e9\u{1F600}".repeat(100));
+    expect(cutCodePoints("abc", 200)).toBe("abc");
+  });
+
+  it("takes a stamp once, and refuses a symlinked or malformed one", () => {
+    mkdirSync(join(dir, ".stride"), { recursive: true });
+    const p = join(dir, ".stride", ".agent-step.42.777.explorer.k");
+    writeFileSync(p, "1799999999000\n");
+    expect(takeStamp(p)).toBe(1_799_999_999_000);
+    expect(takeStamp(p)).toBeNull();
+    writeFileSync(p, "12a\n");
+    expect(takeStamp(p)).toBeNull();
+    writeFileSync(p, "1".repeat(16));
+    expect(takeStamp(p)).toBeNull();
+    writeFileSync(join(dir, "real"), "1799999999000\n");
+    symlinkSync(join(dir, "real"), p);
+    expect(takeStamp(p)).toBeNull();
+    expect(existsSync(join(dir, "real"))).toBe(true);
+  });
+});
+
+describe("step events through the plugin", () => {
+  it("stride-opencode: a successful claim posts claim finished once, in the background", async () => {
+    // Markers and stamps of another pair are removed by the claim.
+    mkdirSync(join(dir, ".stride"), { recursive: true });
+    writeFileSync(join(dir, ".stride", ".step-sent.41.700.claim"), "");
+    writeFileSync(join(dir, ".stride", ".agent-step.41.700.explorer._"), "1");
+    let release: () => void = () => {};
+    hold = new Promise<void>((r) => (release = r));
+    const hooks = await instantiate();
+    const started = Date.now();
+    await claim(hooks);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(steps().length).toBe(1);
+    expect(steps()[0].url).toBe(ACTIVITY_URL);
+    expect(steps()[0].body).toBe(`{"claim_id":777,"events":[{"step":"claim","state":"finished"}],${CLIENT}}`);
+    expect(steps()[0].ua).toBe("curl/8.0 (stride-heartbeat)");
+    expect(steps()[0].auth).toBe(`Bearer ${TOKEN}`);
+    release();
+    hold = null;
+    await settle();
+    expect(strideFiles()).toContain(".step-sent.42.777.claim");
+    expect(strideFiles()).not.toContain(".step-sent.41.700.claim");
+    expect(strideFiles()).not.toContain(".agent-step.41.700.explorer._");
+    // The same claim again sends nothing more.
+    await claim(hooks);
+    expect(steps().length).toBe(1);
+    // A claim with no claim_id (an older server) sends nothing.
+    posts = [];
+    const fresh = await instantiate();
+    reset();
+    await claim(fresh, null);
+    expect(steps().length).toBe(0);
+  });
+
+  it("stride-opencode: a completion posts complete started and one skipped event per undispatched explorer, planner, implementation or reviewer step, before the completion request", async () => {
+    const hooks = await instantiate();
+    await claim(hooks);
+    posts = [];
+    writeOutcomes("W42", [
+      { name: "explorer", dispatched: false, reason_code: "ran_inline", reason: "r" },
+      { name: "planner", dispatched: false, reason: "no code given" },
+      { name: "implementation", dispatched: true, duration_ms: 5 },
+      { name: "reviewer", dispatched: false, reason_code: "made_up", reason: "x" },
+      { name: "after_doing", dispatched: false, reason: "hook" },
+      { name: "before_review", dispatched: false, reason: "hook" },
+    ]);
+    let delivered = false;
+    const pending = complete(hooks).then(() => (delivered = true));
+    // The post is made before the before-hook resolves, so it precedes the request.
+    await pending;
+    expect(delivered).toBe(true);
+    expect(steps().length).toBe(1);
+    expect(steps()[0].body).toBe(
+      '{"claim_id":777,"events":[{"step":"complete","state":"started"},' +
+        '{"step":"explorer","state":"skipped","reason_code":"ran_inline","reason":"r"},' +
+        '{"step":"planner","state":"skipped","reason":"no code given"},' +
+        `{"step":"reviewer","state":"skipped","reason":"x"}],${CLIENT}}`,
+    );
+    // Once per claim.
+    await complete(hooks);
+    expect(steps().length).toBe(1);
+  });
+
+  it("a symlinked outcomes file sends complete started alone, and the numeric id is the fallback stem", async () => {
+    const hooks = await instantiate();
+    await claim(hooks);
+    posts = [];
+    const real = join(dir, "real.json");
+    writeFileSync(real, JSON.stringify({ workflow_steps: [{ name: "planner", dispatched: false }] }));
+    symlinkSync(real, join(dir, ".stride", ".outcomes-W42.json"));
+    await complete(hooks);
+    expect(steps()[0].body).toBe(`{"claim_id":777,"events":[{"step":"complete","state":"started"}],${CLIENT}}`);
+    // The numeric id is the fallback stem.
+    rmSync(join(dir, ".stride", ".step-sent.42.777.complete"));
+    rmSync(join(dir, ".stride", ".outcomes-W42.json"));
+    writeOutcomes("42", [{ name: "planner", dispatched: false }]);
+    posts = [];
+    await complete(hooks);
+    expect(steps()[0].body).toContain('{"step":"planner","state":"skipped"}');
+  });
+
+  it("sends nothing for a failed after_doing, an identifier, a mismatched id or mark_reviewed", async () => {
+    const hooks = await instantiate();
+    await claim(hooks);
+    posts = [];
+    await complete(hooks, "curl -X PATCH https://stride.example.com/api/tasks/W42/complete");
+    await complete(hooks, "curl -X PATCH https://stride.example.com/api/tasks/43/complete");
+    await complete(hooks, "curl -X PATCH https://stride.example.com/api/tasks/42/mark_reviewed");
+    expect(steps().length).toBe(0);
+    writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\nexit 3\n```\n");
+    let threw = false;
+    try {
+      await complete(hooks);
+    } catch {
+      threw = true;
+    }
+    expect(threw).toBe(true);
+    expect(steps().length).toBe(0);
+    // A literal id that matches the cache sends, once after_doing passes.
+    writeStrideMd();
+    await complete(hooks, "curl -X PATCH https://stride.example.com/api/tasks/42/complete");
+    expect(steps().length).toBe(1);
+  });
+
+  it("stride-opencode: no hook step is ever sent, and reason_code and reason are checked and cut to 200 code points", async () => {
+    const long = "\u00e9\u{1F600}".repeat(125);
+    const many = Array.from({ length: 30 }, (_, i) => ({
+      name: ["explorer", "planner", "implementation", "reviewer"][i % 4],
+      dispatched: false,
+    }));
+    expect(skippedEvents({ workflow_steps: many }).split("},{").length).toBe(MAX_SKIPPED);
+    expect(
+      skippedEvents({
+        workflow_steps: [
+          { name: "before_doing", dispatched: false },
+          { name: "after_doing", dispatched: false },
+          { name: "before_review", dispatched: false },
+          { name: "after_review", dispatched: false },
+          { name: "planner", dispatched: "false" },
+          { name: "planner", dispatched: null },
+          { name: 7, dispatched: false },
+          "junk",
+          { name: "planner", dispatched: false, reason: 5, reason_code: 5 },
+          { name: "reviewer", dispatched: false, reason: long },
+          { name: "explorer", dispatched: false, reason: "a".repeat(201) },
+        ],
+      }),
+    ).toBe(
+      '{"step":"planner","state":"skipped"},' +
+        `{"step":"reviewer","state":"skipped","reason":"${"\u00e9\u{1F600}".repeat(100)}"},` +
+        `{"step":"explorer","state":"skipped","reason":"${"a".repeat(200)}"}`,
+    );
+    expect(skippedEvents(null)).toBe("");
+    expect(skippedEvents({ workflow_steps: "x" })).toBe("");
+    for (const code of [
+      "decision_matrix_skip",
+      "ran_inline",
+      "hook_body_empty",
+      "subsumed_by_task_spec",
+      "folded_into_prior_step",
+      "matrix_deviation",
+    ]) {
+      expect(skippedEvents({ workflow_steps: [{ name: "planner", dispatched: false, reason_code: code }] })).toBe(
+        `{"step":"planner","state":"skipped","reason_code":"${code}"}`,
+      );
+    }
+    // Through the plugin, the hook steps never reach a request.
+    const hooks = await instantiate();
+    await claim(hooks);
+    posts = [];
+    writeOutcomes("W42", [
+      { name: "after_doing", dispatched: false },
+      { name: "before_review", dispatched: false },
+    ]);
+    await complete(hooks);
+    expect(steps()[0].body).toBe(`{"claim_id":777,"events":[{"step":"complete","state":"started"}],${CLIENT}}`);
+    for (const hookStep of ["before_doing", "after_doing", "before_review", "after_review"]) {
+      expect(posts.some((p) => p.body.includes(`"step":"${hookStep}"`))).toBe(false);
+    }
+  });
+
+  it("stride-opencode: each mapped dispatch sends started then finished with a duration_ms, and other types, no type and no claim send nothing", async () => {
+    // No claim: nothing, and no stamp.
+    let hooks = await instantiate();
+    await dispatch(hooks, "task-explorer");
+    expect(steps().length).toBe(0);
+    expect(strideFiles().some((f) => f.startsWith(".agent-step."))).toBe(false);
+
+    hooks = await instantiate();
+    await claim(hooks);
+    const cases: [string, string][] = [
+      ["stride:task-explorer", "explorer"],
+      ["task-explorer", "explorer"],
+      ["Plan", "planner"],
+      ["stride:task-reviewer", "reviewer"],
+      ["task-reviewer", "reviewer"],
+    ];
+    let n = 0;
+    for (const [type, step] of cases) {
+      posts = [];
+      await dispatch(hooks, type, `call_${n++}`, 1_500);
+      expect(steps().map((p) => p.body)).toEqual([
+        `{"claim_id":777,"events":[{"step":"${step}","state":"started"}],${CLIENT}}`,
+        `{"claim_id":777,"events":[{"step":"${step}","state":"finished","duration_ms":1500}],${CLIENT}}`,
+      ]);
+    }
+    posts = [];
+    for (const type of ["general", "explore", "plan", "TASK-EXPLORER", "bad type", undefined]) {
+      await dispatch(hooks, type, `call_${n++}`);
+    }
+    expect(steps().length).toBe(0);
+    // A dispatch with no call id uses the key `_` and makes no sent marker.
+    await dispatch(hooks, "task-reviewer", undefined, 20);
+    expect(steps().map((p) => p.body)).toEqual([
+      `{"claim_id":777,"events":[{"step":"reviewer","state":"started"}],${CLIENT}}`,
+      `{"claim_id":777,"events":[{"step":"reviewer","state":"finished","duration_ms":20}],${CLIENT}}`,
+    ]);
+    expect(strideFiles().some((f) => f.includes("-s-_") || f.includes("-f-_"))).toBe(false);
+  });
+
+  it("finds the step from the stamp when the after event has no arguments, and sends finished without a duration after a lost before event", async () => {
+    const hooks = await instantiate();
+    await claim(hooks);
+    posts = [];
+    // The type is read from the before event's args only; the after event has none.
+    await dispatch(hooks, "task-explorer", "call_x", 250);
+    expect(steps()[1].body).toBe(
+      `{"claim_id":777,"events":[{"step":"explorer","state":"finished","duration_ms":250}],${CLIENT}}`,
+    );
+    // A lost before event: the after event carries the type, and there is no stamp.
+    posts = [];
+    await hooks["tool.execute.after"]({ tool: "task", callID: "call_y", args: { subagent_type: "Plan" } }, {});
+    await settle();
+    expect(steps()[0].body).toBe(`{"claim_id":777,"events":[{"step":"planner","state":"finished"}],${CLIENT}}`);
+    // A clock that stepped back reads 0.
+    posts = [];
+    await dispatch(hooks, "task-reviewer", "call_z", -10_000);
+    expect(steps()[1].body).toContain('"duration_ms":0}');
+  });
+
+  it("a symlinked .stride/ sends no step event and no stamp or marker is written or read through it", async () => {
+    const hooks = await instantiate();
+    await claim(hooks);
+    posts = [];
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, ".agent-step.42.777.explorer.call_l"), "1799999999000\n");
+    rmSync(join(dir, ".stride"), { recursive: true, force: true });
+    symlinkSync(elsewhere, join(dir, ".stride"));
+    await hooks["tool.execute.before"]({ tool: "task", callID: "call_n" }, { args: { subagent_type: "task-explorer" } });
+    await hooks["tool.execute.after"]({ tool: "task", callID: "call_l" }, {});
+    // No call id: no sent marker, so only the directory check stops it.
+    await hooks["tool.execute.before"]({ tool: "task" }, { args: { subagent_type: "task-reviewer" } });
+    await hooks["tool.execute.after"]({ tool: "task", args: { subagent_type: "task-reviewer" } }, {});
+    await settle();
+    await complete(hooks);
+    expect(steps().length).toBe(0);
+    // The heartbeat's own stamp is its business; no step file is made or taken.
+    expect(readdirSync(elsewhere).filter((f) => f.startsWith(".agent-step.") || f.startsWith(".step-sent.")).sort()).toEqual([
+      ".agent-step.42.777.explorer.call_l",
+    ]);
+  });
+
+  it("stride-opencode: a dispatch prompt holding a token is never read, stored or sent", async () => {
+    const hooks = await instantiate();
+    await claim(hooks);
+    posts = [];
+    const read: string[] = [];
+    const args = new Proxy(
+      { subagent_type: "task-explorer", description: "d", prompt: SECRET_PROMPT },
+      {
+        get(target, key, receiver) {
+          read.push(String(key));
+          return Reflect.get(target, key, receiver);
+        },
+      },
+    );
+    const input = { tool: "task", sessionID: "ses_1", callID: "call_p" };
+    await hooks["tool.execute.before"](input, { args });
+    await hooks["tool.execute.after"](input, { output: SECRET_PROMPT });
+    await settle();
+    expect(read.includes("prompt")).toBe(false);
+    expect(read.includes("description")).toBe(false);
+    expect(steps().length).toBe(2);
+    for (const p of posts) {
+      expect(p.body.includes("leaked_secret_in_prompt")).toBe(false);
+      expect(p.body.includes("call_p")).toBe(false);
+    }
+    for (const f of strideFiles()) {
+      const path = join(dir, ".stride", f);
+      try {
+        expect(readFileSync(path, "utf8").includes("leaked_secret_in_prompt")).toBe(false);
+      } catch {
+        // a directory
+      }
+    }
+  });
+
+  it("stride-opencode: parallel dispatches and a second review round each report once", async () => {
+    const hooks = await instantiate();
+    await claim(hooks);
+    posts = [];
+    const a = { tool: "task", callID: "call_a" };
+    const b = { tool: "task", callID: "call_b" };
+    const args = { args: { subagent_type: "task-explorer", prompt: "p" } };
+    await Promise.all([hooks["tool.execute.before"](a, args), hooks["tool.execute.before"](b, args)]);
+    clock += 100;
+    await hooks["tool.execute.after"](b, {});
+    clock += 100;
+    await hooks["tool.execute.after"](a, {});
+    // A repeated after event for the same call sends nothing more, even when it
+    // carries the type (its stamp is gone, so only the sent marker stops it).
+    await hooks["tool.execute.after"]({ ...a, args: { subagent_type: "task-explorer" } }, {});
+    await settle();
+    const bodies = steps().map((p) => p.body);
+    expect(bodies.filter((x) => x.includes('"started"')).length).toBe(2);
+    expect(bodies.filter((x) => x.includes('"finished"')).length).toBe(2);
+    expect(bodies).toContain(
+      `{"claim_id":777,"events":[{"step":"explorer","state":"finished","duration_ms":100}],${CLIENT}}`,
+    );
+    expect(bodies).toContain(
+      `{"claim_id":777,"events":[{"step":"explorer","state":"finished","duration_ms":200}],${CLIENT}}`,
+    );
+    // A second review round (a new call id) reports again.
+    posts = [];
+    await dispatch(hooks, "task-reviewer", "round_1");
+    await dispatch(hooks, "task-reviewer", "round_2");
+    expect(steps().length).toBe(4);
+  });
+
+  it("stride-opencode: each opt-out sends no step event, and a hanging or 409 server never slows or fails a tool call", async () => {
+    for (const v of ["0", "false", "off", "no", "OFF"]) {
+      posts = [];
+      reset();
+      const hooks = await instantiate({ STRIDE_LIVE_REPORTING: v });
+      await claim(hooks);
+      await dispatch(hooks, "task-explorer");
+      await complete(hooks);
+      expect(posts.length).toBe(0);
+    }
+    posts = [];
+    reset();
+    writeStrideMd("live_reporting: off\n\n");
+    let hooks = await instantiate();
+    await claim(hooks);
+    await dispatch(hooks, "task-explorer");
+    await complete(hooks);
+    expect(posts.length).toBe(0);
+
+    // A server that never answers: the claim, the dispatch and the completion
+    // return at once or within the bounded limit.
+    writeStrideMd();
+    reset();
+    hold = new Promise<void>(() => {});
+    hooks = await instantiate({}, 50);
+    const t0 = Date.now();
+    await claim(hooks);
+    await dispatch(hooks, "task-explorer", "call_h");
+    await complete(hooks);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    await settle();
+    expect(readFileSync(join(dir, ".stride", "heartbeat.log"), "utf8")).toContain("step=complete http=000 curl_exit=28");
+    hold = null;
+
+    // A 409 stops the pair: nothing more goes out for it.
+    reset();
+    status = 409;
+    errorCode = "claim_released";
+    hooks = await instantiate();
+    await claim(hooks);
+    expect(steps().length).toBeGreaterThan(0);
+    posts = [];
+    await dispatch(hooks, "task-explorer", "call_s");
+    await complete(hooks);
+    expect(steps().length).toBe(0);
+    expect(readFileSync(join(dir, ".stride", "heartbeat.log"), "utf8")).toContain(
+      "task=42 step=claim http=409 error=claim_released stopped",
+    );
+
+    // An older server (404) is logged once; an accepted step post refreshes the heartbeat stamp.
+    reset();
+    status = 404;
+    errorCode = "";
+    hooks = await instantiate();
+    await claim(hooks);
+    await dispatch(hooks, "task-explorer", "call_o");
+    const log = readFileSync(join(dir, ".stride", "heartbeat.log"), "utf8");
+    expect(log.split("(logged once)").length).toBe(2);
+    reset();
+    status = 200;
+    hooks = await instantiate();
+    await claim(hooks);
+    expect(readFileSync(join(dir, ".stride", ".heartbeat-last"), "utf8")).toBe(`${Math.floor(clock / 1000)}\n`);
+  });
+
+  it("stride-opencode: the request bytes match the stride 1.97.0 reference", async () => {
+    const canon = {
+      workflow_steps: [
+        { name: "planner", dispatched: false, reason: 'q"b\\n\nt\tc\u0001d\u007f/\u2028\u00e9' },
+        { name: "explorer", dispatched: false, reason: "2026-12-17T10:00:00Z" },
+      ],
+    };
+    const expected =
+      '{"step":"planner","state":"skipped","reason":"q\\"b\\\\n\\nt\\tc\\u0001d\\u007f/\u2028\u00e9"},' +
+      '{"step":"explorer","state":"skipped","reason":"2026-12-17T10:00:00Z"}';
+    expect(skippedEvents(canon)).toBe(expected);
+    const long = {
+      workflow_steps: [
+        { name: "planner", dispatched: false, reason: "\u00e9\u{1F600}".repeat(125) },
+        { name: "explorer", dispatched: false, reason: "a".repeat(200) },
+        { name: "reviewer", dispatched: false, reason: "b".repeat(201) },
+      ],
+    };
+    // When stride's own hook and jq are present, its functions are the oracle.
+    const jq = spawnSync("jq", ["--version"]);
+    if (existsSync(STRIDE_HOOK) && jq.status === 0) {
+      const oracle = (fn: string, ...args: string[]): string =>
+        spawnSync("bash", ["-c", `. "$0" </dev/null 2>/dev/null; "$@"`, STRIDE_HOOK, fn, ...args], {
+          encoding: "utf8",
+        }).stdout;
+      for (const fixture of [canon, long]) {
+        const f = join(dir, "fixture.json");
+        writeFileSync(f, JSON.stringify(fixture));
+        expect(skippedEvents(fixture)).toBe(oracle("stride_step_skipped_events", f).replace(/\n$/, ""));
+      }
+      const swap = (s: string) => s.replace('"plugin":"stride"', '"plugin":"stride-opencode"');
+      expect(swap(oracle("stride_heartbeat_body", "777", "", "1.49.0", '{"step":"claim","state":"finished"}'))).toBe(
+        `{"claim_id":777,"events":[{"step":"claim","state":"finished"}],${CLIENT}}`,
+      );
+      expect(swap(oracle("stride_agent_step_events", "reviewer", "finished", "9"))).toBe(
+        agentStepEvent("reviewer", "finished", 9),
+      );
+    }
+    // Through the plugin, the canon fixture's bytes reach the request unchanged.
+    const hooks = await instantiate();
+    await claim(hooks);
+    posts = [];
+    writeOutcomes("W42", canon.workflow_steps);
+    await complete(hooks);
+    expect(steps()[0].body).toBe(
+      `{"claim_id":777,"events":[{"step":"complete","state":"started"},${expected}],${CLIENT}}`,
+    );
+    expect(steps()[0].body.includes("agent_name")).toBe(false);
+  });
+});
