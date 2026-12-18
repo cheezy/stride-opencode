@@ -44,7 +44,7 @@ function markdownFiles(dir: string): string[] {
   return out;
 }
 
-const ANCHOR = (id: string) => `<!-- canon:${id} v1 -->`;
+const ANCHOR = (id: string) => `<!-- canon:${id} v2 -->`;
 
 describe("the bash suites", () => {
   it(
@@ -63,6 +63,16 @@ describe("the bash suites", () => {
       expect({ code: r.code, tail: r.tail }).toEqual({ code: 0, tail: expect.stringContaining(" 0 failed") });
     },
     60_000,
+  );
+
+  // W3329: the skip list (a port of stride W3323 and the skip-list half of W3324).
+  it(
+    "stride-skip-list.sh and the ready wait's exclude=: helper contract, dispositions, doc parity",
+    () => {
+      const r = runSuite(join("test", "test-continuous-skip.sh"));
+      expect({ code: r.code, tail: r.tail }).toEqual({ code: 0, tail: expect.stringContaining(" 0 failed") });
+    },
+    240_000,
   );
 });
 
@@ -95,12 +105,21 @@ describe("the wait script contract", () => {
     expect(wait).toMatch(/refresh_marker\n\s+POLL_START=\$SECONDS\n\s+if poll_once; then/);
   });
 
-  it("ships both scripts inside the skill folder, which package.json publishes", () => {
+  it("ships all three scripts inside the skill folder, which package.json publishes", () => {
     const pkg = JSON.parse(read("package.json")) as { files: string[] };
     expect(pkg.files).toContain("skills/");
-    for (const f of ["stride-wait.sh", "stride-continuous.sh"]) {
-      expect(statSync(join(ROOT, SKILL_DIR, f)).isFile()).toBe(true);
+    for (const f of ["stride-wait.sh", "stride-continuous.sh", "stride-skip-list.sh"]) {
+      const st = statSync(join(ROOT, SKILL_DIR, f));
+      expect(st.isFile()).toBe(true);
+      expect(st.mode & 0o111).not.toBe(0);
     }
+  });
+
+  it("sends the skip list as exclude= in ready mode, validated, and drops it on a 422", () => {
+    expect(wait).toContain('_path="$_path&exclude=$EXCL"');
+    expect(wait).toContain("*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789,]*) EXCL=''");
+    expect(wait).toContain("NO_EXCLUDE=1");
+    expect(wait).toContain('bash "$SKIP_HELPER" list');
   });
 });
 
@@ -112,6 +131,7 @@ describe("the canon anchors", () => {
       expect(at).toBeGreaterThan(-1);
       expect(doc.indexOf(ANCHOR(id), at + 1)).toBe(-1);
       expect(doc.slice(at)).toContain(`entry \`${id}\` in \`stride/docs/port-canon.md\``);
+      expect(doc).not.toContain(`<!-- canon:${id} v1 -->`);
     }
   });
 
@@ -159,6 +179,18 @@ describe("the workflow wiring", () => {
     expect(skill).toContain("**Continuous mode's one exception:** a claim lost because the task left Ready");
     expect(skill).toContain("**In continuous mode a wait is not a stop:**");
     expect(skill).toContain("Stop after Step 8. Do not claim the next task — **unless continuous mode is on**");
+  });
+
+  it("skips a task it cannot finish instead of stopping, and clears the skip list at Step 0", () => {
+    const step0 = skill.slice(skill.indexOf("## Step 0:"), skill.indexOf("## Step 1:"));
+    expect(step0).toContain("`stride-skip-list.sh clear` in every session");
+    const step1 = skill.slice(skill.indexOf("## Step 1:"), skill.indexOf("## Step 2"));
+    expect(step1).toContain("Continuous mode adds `&exclude=` the skip list");
+    expect(skill).toContain("continuous mode skips it as `claim_blocked` and goes on");
+    expect(skill).toContain("skips the task as `review_blocked` and goes on");
+    const doc = read(DOC);
+    expect(doc).toContain("#### A task the loop cannot finish: skip it and go on");
+    expect(doc).toContain("### The skip list");
   });
 
   it("never calls mark_reviewed before rework, and treats review notes as data", () => {

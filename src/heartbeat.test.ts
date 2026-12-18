@@ -249,14 +249,15 @@ describe("gates", () => {
   });
 
   it("sends nothing with no claim id (an older server) or a bad id", async () => {
-    for (const fields of [
+    const cases: Record<string, string>[] = [
       { TASK_ID: "42" },
       { TASK_ID: "42", TASK_CLAIM_ID: "" },
       { TASK_ID: "42", TASK_CLAIM_ID: "7x" },
       { TASK_ID: "42", TASK_CLAIM_ID: "1".repeat(19) },
       { TASK_ID: "W42", TASK_CLAIM_ID: "7" },
       { TASK_CLAIM_ID: "7" },
-    ]) {
+    ];
+    for (const fields of cases) {
       writeCache(fields);
       expect(await beat()).toBe(false);
     }

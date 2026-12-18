@@ -24,6 +24,32 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+### Added — continuous mode skips a task it cannot finish and goes on (W3329, a port of stride W3323 and the skip-list half of W3324)
+
+- **A task-level failure in continuous mode no longer stops the loop.** Tests you cannot make pass, a blocking hook you could not clear, a review you cannot complete, a task too sparse to implement, a confirm read that disagrees, the same claim failing twice, or a task waiting on something outside the session: the agent adds the task to the session's skip list with the new `skills/stride-workflow/stride-skip-list.sh` (`add`, `list`, `exclude`, `clear`; `.stride/.session-skip`, one tab-separated line of session id, identifier, reason, recheck and added times, never task content or a token), unclaims it, stashes its half-done work with `git stash push --include-untracked`, reports one line and returns to Step 1. `waiting_external` is offered again after an hour and `claim_blocked` after 15 minutes. Only a session-wide error (401 or 403, an API it cannot reach, missing configuration) or the user's stop ends the loop. Step 0 clears the skip list in every session. The helper is stride's at 34838b6 with this port's project root and session id (`OPENCODE_PROJECT_DIR`, else `CLAUDE_PROJECT_DIR`, else the nearest `.stride.md` above the working directory, else the working directory; `OPENCODE_SESSION_ID`, else `CLAUDE_SESSION_ID`, else `unknown` — the rules `stride-continuous.sh` and `stride-wait.sh` already use, so all three read one `.stride/` and one id). It ships beside the other two scripts, so the `cp -R skills/.` install step copies it with no new install line.
+- **`test/test-continuous-skip.sh`** covers the helper, the ready wait's `exclude=` and the doc parity of the dispositions; `src/continuous-mode.test.ts` runs it with the other two bash suites.
+
+### Changed
+
+- **The ready wait sends the skip list as `exclude=`** (a port of stride W3323). `stride-wait.sh ready` re-reads the live skip list on every poll and appends `&exclude=<IDENTIFIERS>`, validated to identifiers and commas; a 422 while `exclude=` was sent drops it for the rest of the run instead of ending the wait, and an identifier on the whole live list is never printed, even from an older server that ignores the parameter.
+- **The continuous-mode canon entries move to v2.** `continuous-mode-opt-in` and `wait-script-contract` in `skills/stride-workflow/optional-continuous-mode.md` now carry v2, with the skip list, the skip dispositions and the session-wide errors; `src/continuous-mode.test.ts` pins the new versions.
+
+### Fixed (beyond the canon at 34838b6, as the Copilot and Gemini ports found)
+
+- **The skip helper refuses what the server would refuse.** `stride-skip-list.sh` runs in the C locale, so under a UTF-8 locale bash's `[A-Za-z]` no longer accepts letters such as `É` or `ß` that would make `/next` answer 422 and drop the whole list; the wait script's guard spells its character set out instead of using a range.
+- **`clear` says when it could not clear.** The helper prints `not cleared` when the skip file is still there after the remove, and the skill's Step 0 clears the list as its own step in every session, on or off.
+- **The skip procedure stops instead of looping on a failed skip.** `optional-continuous-mode.md` says to stop when `add` prints `not added`, and when a stash fails or a tree (a nested repository included, each stashed on its own) still has changes afterwards, so the next task never starts on this task's edits.
+- **`bun run typecheck` passes again.** Two test-only type errors that 1.47.0 shipped (`src/heartbeat.test.ts`'s mixed cache-field cases and `src/session-signal.test.ts`'s throwing `fetch` stub) are typed explicitly; no behaviour changes.
+
+### Not carried from stride W3323 to W3325
+
+- **The Stop gate's `exclude=` and its running-subagent permit** (stride W3324): OpenCode cannot refuse a session end, so this port has no Stop gate, and it has no task runner.
+- **The advisory continuation's `/next` check** (`STRIDE_OPENCODE_ADVISORY=1`, `src/advisory-continuation.ts`) sends no `exclude=`. It is opt-in, keys on the idle event's session id while skip entries carry the shell's (often `unknown`), and nudges at most once per completion; the agent's own Step 1 still sends `exclude=` and never claims a skipped task. `docs/continuous-mode.md` says so.
+- **The `dirty_tree` skip reason and its dispatch check** (stride W3325) and **the runner-record dispositions** (stride W3323's dispatcher-mode table): no dispatcher mode and no task runner here.
+- **The `.ps1` twin and its ordinal-compare fix** (stride 34838b6): this port ships bash only.
+
 ## [1.47.0] - 2026-12-17
 
 ### Added — the session signal between tasks (W3265, a port of stride W3261)

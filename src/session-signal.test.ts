@@ -440,7 +440,7 @@ describe("failures", () => {
   it("a fetch that throws at once never throws out", async () => {
     const throwing = (() => {
       throw new Error("boom");
-    }) as typeof globalThis.fetch;
+    }) as unknown as typeof globalThis.fetch;
     expect(await report({ fetch: throwing })).toBe(true);
     expect(logText()).toContain("signal http=000 curl_exit=7");
   });

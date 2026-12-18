@@ -100,7 +100,11 @@ proves too high.
 With `STRIDE_OPENCODE_ADVISORY=1` the plugin nudges an idle session to claim
 the next task after a completion. In continuous mode the agent is already
 looping, so the nudge is redundant but harmless; after a user stop, `stop`
-removes the loop-state file the nudge reads, so it stays quiet.
+removes the loop-state file the nudge reads, so it stays quiet. The nudge
+does not read the skip list (`.stride/.session-skip`): its `/next` check sends
+no `exclude=`, so it can name a task the loop skipped. The agent's own Step 1
+still sends `exclude=` and never claims a skipped task, so the worst case is
+one wasted nudge.
 
 ## Re-measure
 
