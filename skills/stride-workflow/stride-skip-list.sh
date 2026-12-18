@@ -28,8 +28,10 @@
 #          Omitted: waiting_external +3600, claim_blocked +900,
 #          every other reason 0, which means "for the rest of this session".
 #
-# Output contract — the same lines and exit codes as stride's
-# hooks/stride-skip-list.sh. This port ships bash only, no .ps1 twin. `list`
+# Output contract — stride's hooks/stride-skip-list.sh lines and exit codes,
+# plus two this port adds: `not cleared` when the file survives a clear, and
+# `not added` / `not cleared` for a symlinked .stride/ or a .session-skip that
+# is not a regular file (W3329). This port ships bash only, no .ps1 twin. `list`
 # and `exclude` print one line per entry and one line respectively, and
 # nothing at all when there is nothing live:
 #
@@ -41,6 +43,8 @@
 #   | exclude                      | none                         | `W1,W2` or nothing        | 0    |
 #   | clear                        | removes the file             | cleared                   | 0    |
 #   | clear, file cannot be removed| nothing removed              | not cleared               | 0    |
+#   | .stride/ is a symlink, or    | nothing written or removed;  | not added / not cleared;  | 0    |
+#   | .session-skip not a file     | list and exclude read empty  | nothing                   |      |
 #   | bad arguments                | none                         | usage: …                  | 2    |
 #
 # An entry is LIVE when its session_id equals the current one, every field is
@@ -180,6 +184,17 @@ resolve_recheck() {
   esac
 }
 
+# unsafe_target — true when the skip file must not be touched: a symlinked
+# .stride/ (stride-continuous.sh refuses one too, so a link can never point
+# this list at another project's), or a .session-skip that exists and is not
+# a regular file (a link, a device, a directory). W3329.
+unsafe_target() {
+  [ -L "$STRIDE_DIR" ] && return 0
+  [ -L "$SKIP_FILE" ] && return 0
+  [ -e "$SKIP_FILE" ] && [ ! -f "$SKIP_FILE" ] && return 0
+  return 1
+}
+
 cmd_add() {
   local id reason recheck_arg now recheck
   id=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
@@ -189,6 +204,10 @@ cmd_add() {
   recheck_arg="${3:-$(default_recheck "$reason")}"
   now=$(now_epoch)
   recheck=$(resolve_recheck "$recheck_arg" "$now") || finish "$USAGE" 2
+  if unsafe_target; then
+    echo "stride-skip-list: .stride/ is a symlink or .stride/.session-skip is not a regular file; $id is not on the skip list" >&2
+    finish 'not added' 0
+  fi
   if ! mkdir -p "$STRIDE_DIR" 2>/dev/null; then
     echo "stride-skip-list: could not create .stride/; $id is not on the skip list" >&2
     finish 'not added' 0
@@ -205,6 +224,7 @@ cmd_add() {
 live_entries() {
   local sid id reason recheck added extra me now
   [ -f "$SKIP_FILE" ] || return 0
+  unsafe_target && return 0
   me=$(current_sid)
   now=$(now_epoch)
   local first=1
@@ -257,10 +277,15 @@ EOF
 }
 
 cmd_clear() {
+  # Never remove through a symlinked .stride/: it may be another project's list.
+  if [ -L "$STRIDE_DIR" ]; then
+    echo "stride-skip-list: .stride/ is a symlink; nothing cleared" >&2
+    finish 'not cleared' 0
+  fi
   rm -f "$SKIP_FILE" 2>/dev/null
-  # A file that is still there was not cleared: say so (W3329), so Step 0
-  # never trusts a list it could not empty.
-  if [ -e "$SKIP_FILE" ]; then
+  # A file (or a dangling link) that is still there was not cleared: say so
+  # (W3329), so Step 0 never trusts a list it could not empty.
+  if [ -e "$SKIP_FILE" ] || [ -L "$SKIP_FILE" ]; then
     echo "stride-skip-list: could not remove .stride/.session-skip" >&2
     finish 'not cleared' 0
   fi

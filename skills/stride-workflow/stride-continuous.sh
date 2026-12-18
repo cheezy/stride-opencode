@@ -65,6 +65,11 @@
 # bash 3.2 compatible (macOS).
 
 set -u
+# Session ids are checked with bracket ranges, which match by collation under a
+# UTF-8 locale; the C locale keeps the check ASCII, as stride-skip-list.sh's
+# is, so both files always carry the same id (W3329).
+LC_ALL=C
+export LC_ALL
 
 # Project root: OPENCODE_PROJECT_DIR, then CLAUDE_PROJECT_DIR, then the nearest
 # directory at or above $PWD holding .stride.md (CDPATH cleared, so a CDPATH

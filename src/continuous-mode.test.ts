@@ -102,7 +102,9 @@ describe("the wait script contract", () => {
   });
 
   it("refreshes the activation marker before every poll", () => {
-    expect(wait).toMatch(/refresh_marker\n\s+POLL_START=\$SECONDS\n\s+if poll_once; then/);
+    expect(wait).toMatch(/refresh_marker\n\s+if poll_once; then/);
+    // The hold is timed from the request, after the skip-list helper (W3329).
+    expect(wait).toMatch(/POLL_START=\$SECONDS\n\s+http_get "\$_path" "\$_max"/);
   });
 
   it("ships all three scripts inside the skill folder, which package.json publishes", () => {

@@ -146,6 +146,18 @@ run_suite() {
   assert_true "[$tag] the helper and stride-continuous.sh write the same .stride/" test -f "$PROJ/.stride/.continuous-mode"
   assert_true "[$tag] the skip file sits beside .continuous-mode" test -f "$PROJ/.stride/.session-skip"
   assert_true "[$tag] both files carry one session id" grep -q '"session_id":"sess-A"' "$PROJ/.stride/.continuous-mode"
+  # Under a UTF-8 locale an accented session id is refused by both scripts
+  # alike, so the mode file and the skip list carry the same id (W3329).
+  new_project
+  : > "$PROJ/.stride.md"
+  ACC="s$(printf '\xC3\xA9')sA"
+  env LC_ALL=en_US.UTF-8 OPENCODE_PROJECT_DIR="$PROJ" OPENCODE_SESSION_ID="$ACC" bash "$CONT_SH" on words >/dev/null 2>&1
+  env LC_ALL=en_US.UTF-8 OPENCODE_PROJECT_DIR="$PROJ" OPENCODE_SESSION_ID="$ACC" STRIDE_SKIP_NOW="$NOW" bash "$SKIP_SH" add W21 failed >/dev/null 2>&1
+  assert_true "[$tag] an accented session id is never written to the mode file under UTF-8" \
+    sh -c '! grep -q "$2" "$1"' _ "$PROJ/.stride/.continuous-mode" "$ACC"
+  assert_eq "[$tag] an accented session id: the skip list records unknown, as the mode file does" \
+    "unknown" "$(cut -f1 "$SKIPF")"
+  assert_true "[$tag] stride-continuous.sh runs in the C locale" grep -qx 'LC_ALL=C' "$CONT_SH"
   # OPENCODE_PROJECT_DIR outranks CLAUDE_PROJECT_DIR, which is the fallback.
   local other
   other=$(mktemp -d "$TMP_ROOT/other.XXXXXX")
@@ -285,6 +297,49 @@ run_suite() {
   run_skip sess-A clear
   assert_eq "[$tag] clear on a directory says not cleared" "not cleared|0" "$OUT|$RC"
   assert_true "[$tag] clear on a directory leaves it in place" test -d "$SKIPF"
+  # A symlinked .stride/ is refused, as stride-continuous.sh refuses one
+  # (W3329 exploratory finding): nothing written or cleared through the link.
+  new_project
+  OTHER=$(mktemp -d "$TMP_ROOT/other.XXXXXX")
+  ln -s "$OTHER" "$PROJ/.stride"
+  run_skip sess-A add W21 failed
+  assert_eq "[$tag] add through a symlinked .stride/ says not added" "not added|0" "$OUT|$RC"
+  assert_true "[$tag] symlinked .stride/: nothing written through the link" test ! -e "$OTHER/.session-skip"
+  printf 'sess-A\tW21\tfailed\t0\t%s\n' "$NOW" > "$OTHER/.session-skip"
+  run_skip sess-A exclude
+  assert_eq "[$tag] symlinked .stride/: exclude reads empty" "" "$OUT"
+  run_skip sess-A clear
+  assert_eq "[$tag] clear through a symlinked .stride/ says not cleared" "not cleared|0" "$OUT|$RC"
+  assert_true "[$tag] symlinked .stride/: the other list survives" test -f "$OTHER/.session-skip"
+  # A .session-skip that is a link (even to /dev/null) is never written.
+  new_project
+  mkdir -p "$PROJ/.stride"
+  ln -s /dev/null "$SKIPF"
+  run_skip sess-A add W21 failed
+  assert_eq "[$tag] add with .session-skip linked to /dev/null says not added" "not added|0" "$OUT|$RC"
+  run_skip sess-A clear
+  assert_eq "[$tag] clear removes a linked .session-skip" "cleared|0" "$OUT|$RC"
+  assert_true "[$tag] the link is gone after clear" test ! -L "$SKIPF"
+  new_project
+  mkdir -p "$PROJ/.stride"
+  OTHER=$(mktemp -d "$TMP_ROOT/other.XXXXXX")
+  printf 'sess-A\tW21\tfailed\t0\t%s\n' "$NOW" > "$OTHER/list"
+  ln -s "$OTHER/list" "$SKIPF"
+  run_skip sess-A exclude
+  assert_eq "[$tag] a linked .session-skip reads empty" "" "$OUT"
+  run_skip sess-A add W22 failed
+  assert_eq "[$tag] add with a linked .session-skip says not added" "not added|0" "$OUT|$RC"
+  assert_eq "[$tag] the link target is untouched" "1" "$(wc -l < "$OTHER/list" | tr -d ' ')"
+  # A dangling link that cannot be removed is not cleared.
+  if [ "$(id -u)" != 0 ]; then
+    new_project
+    mkdir -p "$PROJ/.stride"
+    ln -s "$PROJ/missing" "$SKIPF"
+    chmod 500 "$PROJ/.stride"
+    run_skip sess-A clear
+    chmod 700 "$PROJ/.stride"
+    assert_eq "[$tag] clear with a dangling link it cannot remove says not cleared" "not cleared|0" "$OUT|$RC"
+  fi
   assert_true "[$tag] Step 0 of continuous mode clears the skip list" \
     grep -q 'stride-skip-list.sh" clear' "$CONT_DOC"
 
@@ -542,6 +597,23 @@ OUT=$(PATH="$STUB:$PATH" OPENCODE_PROJECT_DIR="$PROJ" OPENCODE_SESSION_ID=sess-A
 assert_eq "a helper line that is not identifiers and commas: stdout" "W42" "$OUT"
 assert_true "a helper line that is not identifiers and commas never reaches the URL" \
   sh -c '! grep -q exclude= "$1"' _ "$STUB/args"
+
+# A slow skip-list helper never reads as a server hold: the hold is timed from
+# the request, so an instant answer keeps the interval (W3329 exploratory).
+new_wait_project
+respond '!404 {"error":"none"}'
+WRAP=$(mktemp -d "$TMP_ROOT/wrap.XXXXXX")
+cp "$WAIT" "$WRAP/stride-wait.sh"
+printf '#!/usr/bin/env bash\nsleep 2\necho W1\n' > "$WRAP/stride-skip-list.sh"
+: > "$SKIPF"
+OUT=$(PATH="$STUB:$PATH" OPENCODE_PROJECT_DIR="$PROJ" OPENCODE_SESSION_ID=sess-A \
+  STRIDE_WAIT_INTERVAL_S=5 STRIDE_WAIT_JITTER_S=0 STRIDE_WAIT_WINDOW_S=5 STRIDE_WAIT_LONG_POLL_S=2 \
+  bash "$WRAP/stride-wait.sh" ready 2>/dev/null)
+assert_eq "a slow helper is not a hold: stdout" "no task yet" "$OUT"
+# Two polls: the first, the interval sleep to the window's end, and the last.
+# Timed from before the helper, the 2 s helper read as a hold and re-polled at
+# once: three polls or more.
+assert_eq "a slow helper is not a hold: the interval is kept" "2" "$(cat "$STUB/n" 2>/dev/null)"
 
 echo
 echo "test-continuous-skip.sh: $PASS passed, $FAIL failed"

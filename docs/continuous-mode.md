@@ -55,7 +55,8 @@ could not be run. Nothing below is a runtime observation.
   stride's byte for byte. If the tool returns without a line, the skill halves
   the window once and then stops.
 - **The scripts ship inside the skill folder**
-  (`skills/stride-workflow/stride-wait.sh` and `stride-continuous.sh`). OpenCode
+  (`skills/stride-workflow/stride-wait.sh`, `stride-continuous.sh` and, since
+  W3329, `stride-skip-list.sh`). OpenCode
   loads skills only from the copied `skills/` tree, never from the installed
   plugin package, so a `hooks/` directory would not reach the user's machine.
   The documented `cp -R skills/.` install carries them, and the skill finds them
@@ -75,7 +76,7 @@ could not be run. Nothing below is a runtime observation.
 - **A command.** OpenCode has native command files, so this port ships
   `commands/work-continuously.md` (source `command`), alongside the user's own
   words and `STRIDE_CONTINUOUS=1`.
-- **bash and curl are required; jq is optional.** Both scripts fall back to a
+- **bash and curl are required; jq is optional.** The wait and state scripts fall back to a
   sed parser without jq. There is no PowerShell twin.
 
 ## Turned down: an in-plugin poller
