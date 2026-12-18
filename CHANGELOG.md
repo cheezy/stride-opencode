@@ -24,7 +24,7 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
-## [Unreleased]
+## [1.48.0] - 2026-12-18
 
 ### Added — continuous mode skips a task it cannot finish and goes on (W3329, a port of stride W3323 and the skip-list half of W3324)
 
