@@ -32,7 +32,7 @@ for d in "$P/.opencode/skills/stride-workflow" "$P/.claude/skills/stride-workflo
          "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/stride-workflow" "$HOME/.claude/skills/stride-workflow" "$HOME/.agents/skills/stride-workflow"; do
   if [ -f "$d/stride-wait.sh" ] && [ -f "$d/stride-continuous.sh" ] && [ -f "$d/stride-skip-list.sh" ]; then SKILL_DIR=$d; break; fi
 done
-[ -n "$SKILL_DIR" ] || echo 'continuous mode unavailable: stride-wait.sh not installed beside the stride-workflow skill'
+[ -n "$SKILL_DIR" ] || echo 'continuous mode unavailable: stride-wait.sh, stride-continuous.sh or stride-skip-list.sh not installed beside the stride-workflow skill'
 ```
 
 If no folder holds them (a copy installed before this release), **the mode stays off: say so in one line and continue as a normal session.** The fix is to copy the skills again.

@@ -157,8 +157,8 @@ run_suite() {
   assert_eq "[$tag] CLAUDE_PROJECT_DIR is the fallback root" "W42" "$(cut -f2 "$other/.stride/.session-skip" 2>/dev/null)"
 
   # Canon's symlinked-directory case is not ported: this port resolves the root
-  # with the same logical .stride.md walk stride-wait.sh, stride-continuous.sh
-  # and the Stop gate's D410 block use, so all of them agree on one .stride/.
+  # with the same logical .stride.md walk stride-wait.sh and stride-continuous.sh
+  # use (this port has no Stop gate), so all three agree on one .stride/.
 
   # --- a zero-padded test clock is decimal, never octal ---------------------
   new_project
