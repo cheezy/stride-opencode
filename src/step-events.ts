@@ -17,9 +17,14 @@
 //     subagent dispatch through OpenCode's `task` tool, and
 //     {...,"state":"finished","duration_ms":N} after it returns.
 //
-// A hook step (before_doing, after_doing, before_review, after_review) is
-// NEVER sent, even as skipped: the server refuses a whole request holding one
-// with 422.
+// (W3285, port of stride W3280; section 24) While the claim is held, the
+// after_doing section and, on a completion that waits for review, the
+// before_review section also report what they did, one event per request:
+// started, then finished or failed, with the attempt number. Never any output:
+// a failed event carries only the command line, cut to 200 code points. The
+// code and its reference functions are in src/hook-outcome.ts. No hook step is ever
+// sent as skipped, and before_doing and after_review are never sent at all:
+// the server refuses a whole request holding one with 422.
 //
 // FROM A DISPATCH ONLY TWO VALUES ARE READ: the `subagent_type` argument and
 // the tool call's `callID`, each checked against a fixed charset. The prompt
@@ -56,6 +61,8 @@ import {
   writeAtomic,
   type CacheIds,
   type HeartbeatDeps,
+  type PostOptions,
+  type PostOutcome,
 } from "./heartbeat";
 
 /** The workflow_steps names a skipped event may carry: the steps the server accepts. */
@@ -86,6 +93,21 @@ const CALL_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
 const IDENTIFIER_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
 const SENT = ".step-sent.";
 const AGENT_STEP = ".agent-step.";
+export const HOOK_ATTEMPT = ".hook-attempt.";
+/** The foreground posts of one hook run share this much time. */
+export const STEP_BUDGET_MS = 2_000;
+/**
+ * One hook run's shared budget. `down` stops every later foreground post of the
+ * run: an earlier one got no answer or left less than a second.
+ */
+export interface StepBudget {
+  spentMs: number;
+  down: boolean;
+}
+
+export function newStepBudget(): StepBudget {
+  return { spentMs: 0, down: false };
+}
 
 /**
  * The step a subagent type reports, or null for any other type: exact,
@@ -231,7 +253,7 @@ export function dispatchArgs(input: unknown, output: unknown): unknown {
 }
 
 /** True when .stride/ is a real directory, not a symlink. */
-function strideDirReal(root: string): boolean {
+export function strideDirReal(root: string): boolean {
   try {
     const st = lstatSync(stateDir(root));
     return st.isDirectory() && !st.isSymbolicLink();
@@ -269,9 +291,11 @@ export function cleanOtherPairs(root: string, tid: string, cid: string): void {
     if (!strideDirReal(root)) return;
     const keepSent = `${SENT}${tid}.${cid}.`;
     const keepStamp = `${AGENT_STEP}${tid}.${cid}.`;
+    // (W3285) Another pair's attempt files too, so a new claim counts from 1.
+    const keepAttempt = `${HOOK_ATTEMPT}${tid}.${cid}.`;
     for (const name of readdirSync(dir)) {
-      if (!name.startsWith(SENT) && !name.startsWith(AGENT_STEP)) continue;
-      if (name.startsWith(keepSent) || name.startsWith(keepStamp)) continue;
+      if (![SENT, AGENT_STEP, HOOK_ATTEMPT].some((prefix) => name.startsWith(prefix))) continue;
+      if ([keepSent, keepStamp, keepAttempt].some((prefix) => name.startsWith(prefix))) continue;
       try {
         unlinkSync(join(dir, name));
       } catch {
@@ -284,14 +308,14 @@ export function cleanOtherPairs(root: string, tid: string, cid: string): void {
 }
 
 /** The pair the cheap gates admit (the reference's order, before any argument is read), or null. */
-export function claimedPair(deps: HeartbeatDeps): CacheIds | null {
+export function claimedPair(deps: HeartbeatDeps, review = false): CacheIds | null {
   try {
     const { root } = deps;
     if (!existsSync(join(root, STRIDE_MD))) return null;
     if (liveReportingEnvOff(deps.env)) return null;
     if (!existsSync(join(root, ENV_CACHE))) return null;
     const ids = readCacheIds(root);
-    if (!ids || !isClaimed(root, ids)) return null;
+    if (!ids || !isClaimed(root, ids, review)) return null;
     if (liveReportingFileOff(readFileSync(join(root, STRIDE_MD), "utf8"))) return null;
     return ids;
   } catch {
@@ -310,6 +334,13 @@ interface StepPost {
   events: string;
   /** The sent marker's name, or null for none. */
   mark: string | null;
+  /**
+   * A before_review outcome after a needs_review completion: it passes the
+   * completed-claim gate, and its 409 leaves no stop notice.
+   */
+  review?: boolean;
+  /** The hook run's shared budget, for a foreground post. */
+  budget?: StepBudget;
 }
 
 /**
@@ -320,9 +351,10 @@ interface StepPost {
  * failed post is never retried. Returns the in-flight post, or null when
  * nothing is sent. Never throws, never rejects.
  */
-export function postStep(deps: HeartbeatDeps, p: StepPost): Promise<void> | null {
+export function postStep(deps: HeartbeatDeps, p: StepPost): Promise<PostOutcome | void> | null {
   try {
-    const ids = claimedPair(deps);
+    if (p.budget?.down) return null;
+    const ids = claimedPair(deps, p.review);
     if (!ids) return null;
     if (p.wantTid !== "" && p.wantTid !== ids.tid) return null;
     if (p.wantCid !== "" && p.wantCid !== ids.cid) return null;
@@ -333,9 +365,43 @@ export function postStep(deps: HeartbeatDeps, p: StepPost): Promise<void> | null
     if (p.mark !== null && !markSent(deps.root, ids.tid, ids.cid, p.mark)) return null;
     // A step post names no agent (the heartbeat already does).
     const body = buildBody(ids.cid, "", deps.pluginVersion, p.events);
-    return postHeartbeat(deps, ids.tid, ids.cid, body, auth, p.label).catch(() => {});
+    const opts: PostOptions = {
+      noNotice: p.review,
+      limitMs: p.budget ? postLimitMs(deps, p.budget) : undefined,
+    };
+    return postHeartbeat(deps, ids.tid, ids.cid, body, auth, p.label, opts).catch(() => {});
   } catch {
     return null;
+  }
+}
+
+/** A foreground post's limit: the whole seconds left of the budget, at most 2. */
+function postLimitMs(deps: HeartbeatDeps, budget: StepBudget): number {
+  const wholeSeconds = Math.min(2, Math.floor((STEP_BUDGET_MS - budget.spentMs) / 1000));
+  return Math.min(deps.timeoutMs ?? HEARTBEAT_TIMEOUT_MS, wholeSeconds * 1000);
+}
+
+/**
+ * A post the caller waits for, charged to the run's budget. A fetch that
+ * ignores its abort is raced against a timer. No answer, or under a second
+ * left, stops the run's later posts. Never throws.
+ */
+export async function postForeground(deps: HeartbeatDeps, p: StepPost & { budget: StepBudget }): Promise<void> {
+  const limit = postLimitMs(deps, p.budget) + 250;
+  const startedAt = performance.now();
+  const pending = postStep(deps, p);
+  if (!pending) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const guard = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, limit);
+    (timer as { unref?: () => void }).unref?.();
+  });
+  try {
+    const outcome = await Promise.race([pending, guard]);
+    p.budget.spentMs += outcome?.elapsedMs ?? performance.now() - startedAt;
+    if (!outcome?.answered || STEP_BUDGET_MS - p.budget.spentMs < 1000) p.budget.down = true;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -345,7 +411,7 @@ export function postStep(deps: HeartbeatDeps, p: StepPost): Promise<void> | null
  * name the same pair. Markers and stamps of every other pair are removed
  * first. Never awaited by the caller.
  */
-export function postStepClaim(deps: HeartbeatDeps, tid: string, cid: string): Promise<void> | null {
+export function postStepClaim(deps: HeartbeatDeps, tid: string, cid: string): Promise<unknown> | null {
   try {
     if (!/^[0-9]{1,18}$/.test(tid) || !/^[0-9]{1,18}$/.test(cid)) return null;
     cleanOtherPairs(deps.root, tid, cid);
@@ -407,7 +473,11 @@ export function readOutcomes(root: string, tid: string): unknown {
  * and a later post would get 409). Bounded: the post has its 2-second limit,
  * and a fetch that ignores its abort is raced against a timer. Never throws.
  */
-export async function postStepComplete(deps: HeartbeatDeps, command: string): Promise<void> {
+export async function postStepComplete(
+  deps: HeartbeatDeps,
+  command: string,
+  budget: StepBudget = newStepBudget(),
+): Promise<void> {
   try {
     const target = completeTarget(command);
     if (target === null) return;
@@ -418,19 +488,7 @@ export async function postStepComplete(deps: HeartbeatDeps, command: string): Pr
     let events = '{"step":"complete","state":"started"}';
     const skipped = skippedEvents(readOutcomes(deps.root, tid));
     if (skipped) events += `,${skipped}`;
-    const pending = postStep(deps, { wantTid: tid, wantCid: "", label: "complete", events, mark: "complete" });
-    if (!pending) return;
-    const limit = (deps.timeoutMs ?? HEARTBEAT_TIMEOUT_MS) + 250;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const guard = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, limit);
-      (timer as { unref?: () => void }).unref?.();
-    });
-    try {
-      await Promise.race([pending, guard]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    await postForeground(deps, { wantTid: tid, wantCid: "", label: "complete", events, mark: "complete", budget });
   } catch {
     // never fatal
   }
@@ -446,7 +504,7 @@ function stampFile(root: string, tid: string, cid: string, step: string, key: st
  * before the arguments are touched. Without a call id the key is `_`, the last
  * start wins and no sent marker is made. Never throws; never awaited.
  */
-export function agentStepPre(deps: HeartbeatDeps, args: unknown, input: unknown): Promise<void> | null {
+export function agentStepPre(deps: HeartbeatDeps, args: unknown, input: unknown): Promise<unknown> | null {
   try {
     const ids = claimedPair(deps);
     if (!ids) return null;
@@ -520,7 +578,7 @@ function stepFromStamp(root: string, tid: string, cid: string, key: string): str
  * `finished` with no duration, so the step still shows as done. The tool's
  * output is never read. Never throws; never awaited.
  */
-export function agentStepPost(deps: HeartbeatDeps, args: unknown, input: unknown): Promise<void> | null {
+export function agentStepPost(deps: HeartbeatDeps, args: unknown, input: unknown): Promise<unknown> | null {
   try {
     const ids = claimedPair(deps);
     if (!ids) return null;

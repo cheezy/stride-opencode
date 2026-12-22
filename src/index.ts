@@ -49,7 +49,11 @@ import {
   dispatchArgs,
   postStepClaim,
   postStepComplete,
+  completeTarget,
+  newStepBudget,
+  type StepBudget,
 } from "./step-events";
+import { startHookOutcome, type HookOutcomeRequest } from "./hook-outcome";
 import {
   maybeLiveReport,
   recordCompletedClaim,
@@ -668,9 +672,9 @@ export const StridePlugin: Plugin = async (input) => {
   // (W3334, port of stride W3273) Complete started and the skipped steps,
   // once ## after_doing has passed, awaited (bounded) so the post lands while
   // the claim is still held. Never throws.
-  async function sendCompleteStarted(command: string): Promise<void> {
+  async function sendCompleteStarted(command: string, budget: StepBudget): Promise<void> {
     try {
-      await postStepComplete(heartbeatDeps(), command);
+      await postStepComplete(heartbeatDeps(), command, budget);
     } catch {
       // never fatal
     }
@@ -968,6 +972,8 @@ export const StridePlugin: Plugin = async (input) => {
     hookName: HookName,
     commands: string[],
     extraEnv?: EnvCache,
+    // (W3285, port of stride W3280) The section reports its outcome when set.
+    outcome?: HookOutcomeRequest,
   ): Promise<HookResult> {
     await loadEnvCacheIfEmpty();
     // (D95) The env cache rides the child environment, never shell text, so
@@ -981,9 +987,14 @@ export const StridePlugin: Plugin = async (input) => {
     }
     Object.assign(childEnv, envCache, extraEnv ?? {});
 
+    // (W3285) started is awaited before the first command, so it spends none of
+    // the section's own budget; finished or failed is awaited before the result
+    // returns, so it lands before a blocking failure reaches the agent.
+    const report = outcome ? await startHookOutcome(heartbeatDeps(), outcome) : null;
+
     // (W1495) Execution — sh -c per line, section budget, group-kill on
     // expiry — lives in hook-exec.ts.
-    return executeHookCommands(hookName, commands, {
+    const result = await executeHookCommands(hookName, commands, {
       cwd: projectDir,
       env: childEnv,
       budgetMs: resolveHookTimeoutMs(hookName, hookTimeoutsMs),
@@ -996,6 +1007,8 @@ export const StridePlugin: Plugin = async (input) => {
           hookName === "after_review" || hookName === "after_goal" ? hookName : undefined,
         ),
     });
+    if (report) await report.end(result);
+    return result;
   }
 
   // Serialize a HookResult into the JSON shape stride-hook.sh emits on stdout
@@ -1227,13 +1240,16 @@ export const StridePlugin: Plugin = async (input) => {
       if (!strideMd) return;
 
       const commands = parseStrideMd(strideMd, hookName);
+      // (W3285) after_doing's outcome posts and complete started share one
+      // 2-second budget for this run.
+      const stepBudget = newStepBudget();
       // after_doing fires on PreToolUse-for-/complete; even when the user's
       // .stride.md has no after_doing commands, we still need to write the
       // diff snapshot so the upcoming /complete curl picks it up inline.
       if (commands.length === 0) {
         if (hookName === "after_doing") {
           await finalizeAfterDoing(command);
-          await sendCompleteStarted(command);
+          await sendCompleteStarted(command, stepBudget);
         }
         return;
       }
@@ -1247,7 +1263,14 @@ export const StridePlugin: Plugin = async (input) => {
         await finalizeAfterDoing(command);
       }
 
-      const result = await executeCommands(hookName, commands);
+      // Only a completion naming the cached task reports after_doing.
+      const target = hookName === "after_doing" ? completeTarget(command) : null;
+      const result = await executeCommands(
+        hookName,
+        commands,
+        undefined,
+        target === null ? undefined : { hook: "after_doing", want: target, budget: stepBudget },
+      );
 
       if (result.status === "failed") {
         // Throw to block the tool call (like exit 2 in bash hooks)
@@ -1275,7 +1298,7 @@ export const StridePlugin: Plugin = async (input) => {
         await finalizeAfterDoing(command);
         // (W3334) after_doing passed: complete started goes out now, before
         // the completion request, never after it.
-        await sendCompleteStarted(command);
+        await sendCompleteStarted(command, stepBudget);
       }
     },
 
@@ -1431,6 +1454,9 @@ export const StridePlugin: Plugin = async (input) => {
       // contract at .stride/.loop-state.json that stride's Stop gate reads out
       // of a shared checkout. Placed after the self-heal and before the primary
       // section, mirroring stride-hook.sh.
+      // (W3285) The task a needs_review completion left held for review: only
+      // that run reports before_review.
+      let reviewHeldTid = "";
       if (hookName === "before_review") {
         try {
           // Tier 1 is THIS call's own output, NOT `responseText`:
@@ -1472,6 +1498,9 @@ export const StridePlugin: Plugin = async (input) => {
           // file named after the numeric id is found too.
           if (fields) {
             const completed = taskDataFrom(fieldsSource);
+            if (fields.needsReview && loopStateSafe(fields.identifier)) {
+              reviewHeldTid = String(completed?.id ?? "");
+            }
             // (W3265, port of stride W3261) The claim this proven completion
             // ended is no claim from now on, so the cache kept for after_goal
             // sends the session signal, never a heartbeat whose 409 would hand
@@ -1511,6 +1540,9 @@ export const StridePlugin: Plugin = async (input) => {
           hookName,
           commands,
           extractHookEnvFromResponse(responseText, hookName),
+          /^[0-9]{1,18}$/.test(reviewHeldTid)
+            ? { hook: "before_review", want: reviewHeldTid, review: true, budget: newStepBudget() }
+            : undefined,
         );
         if (result.status === "failed") {
           primarySucceeded = false;

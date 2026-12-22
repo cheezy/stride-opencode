@@ -39,9 +39,10 @@ While a task is claimed, the plugin posts step events (W3334, a port of stride W
 
 - **Request:** `POST /api/tasks/<id>/activity` with the heartbeat's headers, hosts, token handling and 2-second limit, made in-process with `fetch`, and the body `{"claim_id":<n>,"events":[…],"client":{"plugin":"stride-opencode","version":"<v>"}}`.
 - **The prompt is never read.** For a `task` tool call the plugin reads only the `subagent_type` argument and the call's `callID`, each checked against a fixed charset; the prompt, the description and the tool's output never reach a variable, a file or a request. The completion's skipped steps are read from `workflow_steps` in `.stride/.outcomes-<stem>.json` (name, `dispatched`, `reason_code` and `reason`, cut to 200 code points); that `reason` is the only free text a step post carries.
-- **Never sent:** the prompt, the `callID`, the command, the agent name, hook output, file contents or diffs, and never a hook step.
-- **Local files:** `.stride/.step-sent.*` (empty markers) and `.stride/.agent-step.*` (a start time in milliseconds). Nothing is read or written through a symlinked `.stride/`: no marker, stamp or outcomes file, so no step event is sent. A symlinked outcomes file or stamp is never read. Log lines are tagged `step=<name>` and carry fixed fields only; never a body, a reason or the token.
-- **What reaches the model:** nothing beyond the heartbeat's stop message after a `409`. The step events never throw and never print.
+- **Never sent:** the prompt, the `callID`, the completion command, the agent name, hook output, file contents or diffs.
+- **Hook outcomes (W3285).** For `after_doing`, and `before_review` of a task that waits for review, the plugin also sends the step, state, attempt number, duration and timeout code, and for a failure the failing `.stride.md` command line. That line can hold a secret typed into it: it is sent cut to 200 code points at a word boundary, and the server redacts token shapes before storing it. Stdout and stderr are never sent.
+- **Local files:** `.stride/.step-sent.*` and `.stride/.hook-attempt.*` (empty markers) and `.stride/.agent-step.*` (a start time in milliseconds). Nothing is read or written through a symlinked `.stride/`: no marker, stamp or outcomes file, so no step event is sent. A symlinked outcomes file or stamp is never read. Log lines are tagged `step=<name>` and carry fixed fields only; never a body, a reason or the token.
+- **What reaches the model:** nothing beyond the heartbeat's stop message after a `409` (none for a `before_review` outcome). The step events never throw and never print.
 - **Opt-out:** the heartbeat's opt-outs turn them off too.
 
 ## Other network calls

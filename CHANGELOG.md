@@ -24,6 +24,16 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.50.0] - 2026-12-22
+
+### Added — hook outcomes (W3285, a port of stride W3280)
+
+- While a task is claimed, `## after_doing`, and `## before_review` of a task that waits for review, report `started`, then `finished` with `duration_ms` or `failed` with the failing command line, with the attempt number, and `reason_code: timed_out` when the section's budget ran out. `failed` is posted before the failure reaches the agent.
+- **What is sent.** The command line only, cut to 200 code points at a word boundary; never stdout, stderr or other output. The server redacts token shapes in it.
+- The posts and `complete started` share 2 seconds per hook run and never change a hook's result. `STRIDE_LIVE_REPORTING=0` and `live_reporting: off` turn them off; a `409` gives the stop message once, except on `before_review`, where it only stops the pair.
+
+**How it was tested.** No `bun` binary was available, so the suites ran under node 26 with a stand-in for `bun:test` and the Bun APIs, against a fake `fetch`. `src/step-events.test.ts` passes (32 cases, including a byte comparison with stride's `stride_hook_outcome_event`). The other files' results match the untouched 1.49.0 tree under the same stand-in, where `attachments`, `capture` and `index` fail some cases there too, as does `continuous-mode` on some runs (its bash suites). `bun test` and `bun run typecheck` were not run, and the plugin was not run in a live OpenCode session.
+
 ## [1.49.0] - 2026-12-18
 
 ### Added — step events (W3334, a port of stride W3273 and W3274)

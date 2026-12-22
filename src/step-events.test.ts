@@ -2,6 +2,8 @@
 // 21 to 26 of stride/docs/porting-live-reporting.md. The unit cases cover
 // src/step-events.ts; the plugin cases drive tool.execute.before/after with an
 // injected fetch, clock and environment, as heartbeat-plugin.test.ts does.
+// (W3285) The hook outcomes of section 24 (the port of stride W3280) are the
+// last block; its section commands are real shell commands run in a temp dir.
 // Nothing here reaches a network.
 
 import { describe, expect, it, beforeEach, afterEach } from "bun:test";
@@ -33,6 +35,7 @@ import {
   skippedEvents,
   takeStamp,
 } from "./step-events";
+import { cutCommand, hookOutcomeEvent, nextHookAttempt } from "./hook-outcome";
 
 // No stale-install lookup from these instances (see index.test.ts).
 process.env.STRIDE_OPENCODE_VERSION_CHECK = "0";
@@ -78,8 +81,13 @@ async function fakeFetch(url: string | URL | Request, init?: RequestInit): Promi
   return new Response(body, { status });
 }
 
-async function instantiate(env: Record<string, string> = {}, timeoutMs?: number): Promise<Hooks> {
+async function instantiate(
+  env: Record<string, string> = {},
+  timeoutMs?: number,
+  extra: Record<string, unknown> = {},
+): Promise<Hooks> {
   return (await StridePlugin({
+    ...extra,
     directory: dir,
     worktree: dir,
     $,
@@ -331,7 +339,7 @@ describe("step events through the plugin", () => {
     expect(steps()[0].body).toContain('{"step":"planner","state":"skipped"}');
   });
 
-  it("sends nothing for a failed after_doing, an identifier, a mismatched id or mark_reviewed", async () => {
+  it("sends no complete started for a failed after_doing, an identifier, a mismatched id or mark_reviewed", async () => {
     const hooks = await instantiate();
     await claim(hooks);
     posts = [];
@@ -347,14 +355,17 @@ describe("step events through the plugin", () => {
       threw = true;
     }
     expect(threw).toBe(true);
-    expect(steps().length).toBe(0);
+    // Only after_doing's own outcome goes out for the failed run.
+    expect(steps().length).toBe(2);
+    expect(steps().some((p) => p.body.includes('"step":"complete"'))).toBe(false);
+    posts = [];
     // A literal id that matches the cache sends, once after_doing passes.
     writeStrideMd();
     await complete(hooks, "curl -X PATCH https://stride.example.com/api/tasks/42/complete");
     expect(steps().length).toBe(1);
   });
 
-  it("stride-opencode: no hook step is ever sent, and reason_code and reason are checked and cut to 200 code points", async () => {
+  it("stride-opencode: no hook step is ever sent as skipped, and reason_code and reason are checked and cut to 200 code points", async () => {
     const long = "\u00e9\u{1F600}".repeat(125);
     const many = Array.from({ length: 30 }, (_, i) => ({
       name: ["explorer", "planner", "implementation", "reviewer"][i % 4],
@@ -673,5 +684,270 @@ describe("step events through the plugin", () => {
       `{"claim_id":777,"events":[{"step":"complete","state":"started"},${expected}],${CLIENT}}`,
     );
     expect(steps()[0].body.includes("agent_name")).toBe(false);
+  });
+});
+
+// --- (W3285) Hook outcomes, section 24 of the contract -----------------------
+
+/** A .stride.md with these after_doing and before_review bodies. */
+function writeSections(afterDoing: string, beforeReview = ""): void {
+  const fence = (body: string) => (body ? `\n\`\`\`bash\n${body}\n\`\`\`\n` : "\n");
+  writeFileSync(
+    join(dir, ".stride.md"),
+    `## before_doing\n\n## after_doing\n${fence(afterDoing)}\n## before_review\n${fence(beforeReview)}`,
+  );
+}
+
+/** The single event of each outcome post for `hook`, durations zeroed. */
+function outcomes(hook = "after_doing"): string[] {
+  return steps()
+    .map((p) => p.body.match(/"events":\[(.*)\],"client"/)?.[1] ?? "")
+    .filter((ev) => ev.startsWith(`{"step":"${hook}"`))
+    .map((ev) => ev.replace(/"duration_ms":\d+/, '"duration_ms":0'));
+}
+
+async function failingComplete(hooks: Hooks): Promise<Record<string, unknown>> {
+  try {
+    await complete(hooks);
+  } catch (err) {
+    return JSON.parse((err as Error).message) as Record<string, unknown>;
+  }
+  throw new Error("after_doing did not fail");
+}
+
+function completionBody(needsReview: boolean): string {
+  return JSON.stringify({
+    data: { id: 42, identifier: "W42", status: "in_progress", needs_review: needsReview },
+    hooks: [],
+  });
+}
+
+async function afterComplete(hooks: Hooks, body: string): Promise<void> {
+  await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, body);
+  await settle();
+}
+
+async function claimed(env: Record<string, string> = {}, timeoutMs?: number, extra = {}): Promise<Hooks> {
+  const hooks = await instantiate(env, timeoutMs, extra);
+  await claim(hooks);
+  posts = [];
+  return hooks;
+}
+
+const started = (hook: string, attempt = 1) => `{"step":"${hook}","state":"started","attempt":${attempt}}`;
+const finished = (hook: string, attempt = 1) =>
+  `{"step":"${hook}","state":"finished","attempt":${attempt},"duration_ms":0}`;
+
+describe("hook outcome units", () => {
+  it("builds events in the fixed key order", () => {
+    expect(hookOutcomeEvent("after_doing", "started", 1)).toBe(started("after_doing"));
+    expect(hookOutcomeEvent("before_review", "finished", 2, 1234)).toBe(
+      '{"step":"before_review","state":"finished","attempt":2,"duration_ms":1234}',
+    );
+    expect(hookOutcomeEvent("after_doing", "failed", 1, 1234, { timedOut: true, command: "mix test" })).toBe(
+      '{"step":"after_doing","state":"failed","attempt":1,"duration_ms":1234,"reason_code":"timed_out","failed_command":"mix test"}',
+    );
+  });
+
+  it("cuts a command at a word boundary within 200 code points", () => {
+    const a = (n: number) => "a".repeat(n);
+    expect(cutCommand(a(200))).toBe(a(200));
+    expect(cutCommand(a(201))).toBe("");
+    expect(cutCommand(`${a(200)} tail`)).toBe(a(200));
+    expect(cutCommand(`${a(190)} ${"s".repeat(40)}`)).toBe(a(190));
+    expect(cutCommand("\u{1F600}".repeat(200))).toBe("\u{1F600}".repeat(200));
+    expect(Array.from(cutCommand(`${"\u{1F600} ".repeat(150)}`)).length).toBeLessThan(201);
+    expect(hookOutcomeEvent("after_doing", "failed", 1, 0, { timedOut: false, command: a(201) })).toBe(
+      '{"step":"after_doing","state":"failed","attempt":1,"duration_ms":0}',
+    );
+  });
+
+  it("numbers attempts by exclusive create, skipping any existing name", () => {
+    expect(nextHookAttempt(dir, "42", "777", "after_doing")).toBe(1);
+    symlinkSync(join(dir, "nowhere"), join(dir, ".stride", ".hook-attempt.42.777.after_doing.2"));
+    expect(nextHookAttempt(dir, "42", "777", "after_doing")).toBe(3);
+    expect(nextHookAttempt(dir, "42", "777", "before_review")).toBe(1);
+    expect(existsSync(join(dir, "nowhere"))).toBe(false);
+  });
+});
+
+describe("hook outcomes through the plugin", () => {
+  it("OpenCode: after_doing posts started, then finished or failed with failed_command and no output", async () => {
+    writeSections("echo SECRET_$((40+2))");
+    const hooks = await claimed();
+    await complete(hooks);
+    expect(outcomes()).toEqual([started("after_doing"), finished("after_doing")]);
+    // Both go out before complete started.
+    expect(steps().length).toBe(3);
+    expect(steps()[2].body).toContain('{"step":"complete","state":"started"}');
+
+    posts = [];
+    writeSections("echo SECRET_$((40+2)); exit 3");
+    const failure = await failingComplete(hooks);
+    expect(failure.exit_code).toBe(3);
+    expect(String(failure.stdout)).toContain("SECRET_42");
+    expect(outcomes()).toEqual([
+      started("after_doing", 2),
+      '{"step":"after_doing","state":"failed","attempt":2,"duration_ms":0,"failed_command":"echo SECRET_$((40+2)); exit 3"}',
+    ]);
+    for (const p of steps()) expect(p.body.includes("SECRET_42")).toBe(false);
+  });
+
+  it("OpenCode: before_review reports only for a task held for review, and a new claim counts from 1", async () => {
+    writeSections("true", "true");
+    const hooks = await claimed();
+    await afterComplete(hooks, completionBody(false));
+    expect(outcomes("before_review")).toEqual([]);
+    reset();
+    await claim(hooks);
+    posts = [];
+    await afterComplete(hooks, '{"errors":{"base":["no"]}}');
+    expect(outcomes("before_review")).toEqual([]);
+    await afterComplete(hooks, completionBody(true));
+    expect(outcomes("before_review")).toEqual([started("before_review"), finished("before_review")]);
+
+    // A newer claim removes the older pair's attempt files.
+    await claim(hooks, 778);
+    expect(strideFiles().filter((n) => n.startsWith(".hook-attempt."))).toEqual([]);
+  });
+
+  it("OpenCode: an empty section, or no claim id, reports nothing", async () => {
+    const hooks = await claimed();
+    await complete(hooks);
+    await afterComplete(hooks, completionBody(true));
+    expect(outcomes()).toEqual([]);
+    expect(outcomes("before_review")).toEqual([]);
+    reset();
+    writeSections("true");
+    const old = await instantiate();
+    await claim(old, null);
+    posts = [];
+    await complete(old);
+    expect(steps().length).toBe(0);
+  });
+
+  it("OpenCode: a timed-out command posts failed with reason_code timed_out", async () => {
+    writeSections("sleep 5");
+    const hooks = await claimed({}, undefined, { hookTimeoutsMs: { after_doing: 200 }, killGraceMs: 100 });
+    const failure = await failingComplete(hooks);
+    expect(failure.timed_out).toBe(true);
+    expect(outcomes()[1]).toBe(
+      '{"step":"after_doing","state":"failed","attempt":1,"duration_ms":0,"reason_code":"timed_out","failed_command":"sleep 5"}',
+    );
+  });
+
+  it("OpenCode: a hanging server never slows a hook beyond 2 seconds", async () => {
+    writeSections("true", "true");
+    const hooks = await claimed();
+    hold = new Promise<void>(() => {});
+    const before = Date.now();
+    await complete(hooks);
+    expect(Date.now() - before).toBeLessThan(2_900);
+    // One post: no finished and no complete started after no answer.
+    expect(steps().length).toBe(1);
+    expect(strideFiles()).not.toContain(".step-sent.42.777.complete");
+  });
+
+  it("OpenCode: a slow or 404 server shares one budget and never fails a hook", async () => {
+    writeSections("true");
+    const hooks = await claimed();
+    let release: () => void = () => {};
+    hold = new Promise<void>((r) => (release = r));
+    setTimeout(release, 1_100);
+    await complete(hooks);
+    expect(steps().length).toBe(1);
+    hold = null;
+    posts = [];
+    status = 404;
+    await complete(hooks);
+    expect(steps().length).toBe(3);
+  });
+
+  it("OpenCode: STRIDE_LIVE_REPORTING=0 sends nothing", async () => {
+    writeSections("true", "true");
+    const hooks = await claimed({ STRIDE_LIVE_REPORTING: "0" });
+    await complete(hooks);
+    await afterComplete(hooks, completionBody(true));
+    expect(steps().length).toBe(0);
+    expect(strideFiles().filter((n) => n.startsWith(".hook-attempt."))).toEqual([]);
+  });
+
+  it("OpenCode: two outcome posts at once keep their attempts apart", async () => {
+    writeSections("sleep 0.2");
+    const hooks = await claimed();
+    await Promise.all([complete(hooks), complete(hooks)]);
+    const sent = outcomes().sort();
+    expect(sent).toEqual(
+      [started("after_doing"), finished("after_doing"), started("after_doing", 2), finished("after_doing", 2)].sort(),
+    );
+  });
+
+  it("OpenCode: a 409 on any post gives the stop message once", async () => {
+    writeSections("true");
+    const hooks = await claimed();
+    status = 409;
+    errorCode = "claim_released";
+    await complete(hooks);
+    expect(steps().length).toBe(1);
+    const results: { output: string }[] = [];
+    for (let i = 0; i < 2; i++) {
+      const out = { title: "t", output: "ok", metadata: {} };
+      await hooks["tool.execute.after"]({ tool: "read", args: {} }, out);
+      results.push(out);
+    }
+    expect(results[0].output === "ok").toBe(false);
+    expect(results[1].output).toBe("ok");
+  });
+
+  it("a 409 on a before_review outcome stops the pair with no stop message", async () => {
+    writeSections("", "true");
+    const hooks = await claimed();
+    status = 409;
+    errorCode = "claim_released";
+    await afterComplete(hooks, completionBody(true));
+    expect(steps().length).toBe(1);
+    expect(strideFiles()).toContain(".heartbeat-stopped");
+    expect(strideFiles()).not.toContain(".heartbeat-notice");
+  });
+
+  it("OpenCode: requests match the stride reference bytes", async () => {
+    const cases: [string, number, number, boolean, string][] = [
+      ["started", 1, 0, false, ""],
+      ["finished", 2, 1234, false, ""],
+      ["failed", 3, 9, true, "mix test"],
+      ["failed", 1, 9, false, `${"a".repeat(190)} ${"s".repeat(40)}`],
+      ["failed", 1, 9, false, 'echo "q\\n"\t\u00e9\u007f'],
+      ["failed", 1, 9, false, "x".repeat(201)],
+    ];
+    const jq = spawnSync("jq", ["--version"]);
+    if (existsSync(STRIDE_HOOK) && jq.status === 0) {
+      for (const [state, attempt, ms, timedOut, command] of cases) {
+        const theirs = spawnSync(
+          "bash",
+          [
+            "-c",
+            `. "$0" </dev/null 2>/dev/null; "$@"`,
+            STRIDE_HOOK,
+            "stride_hook_outcome_event",
+            "after_doing",
+            state,
+            String(attempt),
+            String(ms),
+            String(timedOut),
+            command,
+          ],
+          { encoding: "utf8" },
+        ).stdout;
+        expect(
+          hookOutcomeEvent("after_doing", state as "failed", attempt, ms, { timedOut, command }),
+        ).toBe(theirs);
+      }
+    }
+    writeSections("true");
+    const hooks = await claimed();
+    await complete(hooks);
+    expect(steps()[0].url).toBe(ACTIVITY_URL);
+    expect(steps()[0].body).toBe(`{"claim_id":777,"events":[${started("after_doing")}],${CLIENT}}`);
+    expect(steps()[0].auth).toBe(`Bearer ${TOKEN}`);
   });
 });

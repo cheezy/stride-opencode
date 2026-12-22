@@ -305,6 +305,7 @@ export function handleResponse(
   clientExit: number,
   nowMs: number,
   label = "",
+  noNotice = false,
 ): void {
   try {
     const err = errorCodeOf(text);
@@ -315,7 +316,7 @@ export function handleResponse(
       return;
     }
     if (status === 404) return on404(root, who, err, nowMs);
-    if (status === 409) return on409(root, tid, cid, err, nowMs, who);
+    if (status === 409) return on409(root, tid, cid, err, nowMs, who, noNotice);
     const code = status >= 100 && status <= 599 ? String(status) : "000";
     heartbeatLog(
       root,
@@ -362,6 +363,7 @@ function on409(
   err: string,
   nowMs: number,
   who = tid,
+  noNotice = false,
 ): void {
   const dir = stateDir(root);
   try {
@@ -369,7 +371,7 @@ function on409(
   } catch {
     // best effort
   }
-  if (NOTIFY_CODES.includes(err)) {
+  if (!noNotice && NOTIFY_CODES.includes(err)) {
     writeAtomic(join(dir, NOTICE), `${tid}:${cid} ${err}\n`);
   }
   try {
@@ -378,6 +380,22 @@ function on409(
     // best effort
   }
   heartbeatLog(root, `task=${who} http=409 error=${err || "conflict"} stopped`, nowMs);
+}
+
+/** What a post's caller may need to know: whether the server answered, and how long it took. */
+export interface PostOutcome {
+  answered: boolean;
+  elapsedMs: number;
+}
+
+/**
+ * (W3285, port of stride W3280) Per-post settings for a hook outcome: a limit
+ * shorter than the usual one, and a 409 that stops the pair without leaving the
+ * stop notice.
+ */
+export interface PostOptions {
+  limitMs?: number;
+  noNotice?: boolean;
 }
 
 /**
@@ -391,9 +409,15 @@ export async function postHeartbeat(
   body: string,
   auth: { url: string; token: string },
   label = "",
-): Promise<void> {
+  opts: PostOptions = {},
+): Promise<PostOutcome> {
+  // A real clock, not deps.now: the elapsed time spends a real time budget.
+  const startedAt = performance.now();
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs ?? HEARTBEAT_TIMEOUT_MS);
+  const timer = setTimeout(
+    () => ctrl.abort(),
+    opts.limitMs ?? deps.timeoutMs ?? HEARTBEAT_TIMEOUT_MS,
+  );
   (timer as { unref?: () => void }).unref?.();
   let status = 0;
   let text = "";
@@ -423,10 +447,11 @@ export async function postHeartbeat(
     clearTimeout(timer);
   }
   try {
-    handleResponse(deps.root, tid, cid, status, text, clientExit, deps.now(), label);
+    handleResponse(deps.root, tid, cid, status, text, clientExit, deps.now(), label, opts.noNotice);
   } catch {
     // never fatal
   }
+  return { answered: status !== 0, elapsedMs: performance.now() - startedAt };
 }
 
 /**
@@ -441,7 +466,10 @@ export function maybeHeartbeat(deps: HeartbeatDeps): Promise<void> | null {
     const send = gatherHeartbeat(deps, nowSec);
     if (!send || !stampNow(deps.root, nowSec)) return null;
     const body = buildBody(send.ids.cid, send.ids.agent, deps.pluginVersion);
-    return postHeartbeat(deps, send.ids.tid, send.ids.cid, body, send.auth).catch(() => {});
+    return postHeartbeat(deps, send.ids.tid, send.ids.cid, body, send.auth).then(
+      () => {},
+      () => {},
+    );
   } catch {
     return null;
   }
@@ -491,12 +519,15 @@ function gatherHeartbeat(
  * 409 stopped (.heartbeat-stopped) and no proven completion recorded
  * (.heartbeat-completed). With a claim only the heartbeat goes out; without
  * one only the session signal.
+ *
+ * (W3285) `ignoreCompleted` is for one caller: the before_review outcome of a
+ * completion that left the task held for review.
  */
-export function isClaimed(root: string, ids: CacheIds | null): boolean {
+export function isClaimed(root: string, ids: CacheIds | null, ignoreCompleted = false): boolean {
   if (!ids || !idsValid(ids.tid, ids.cid)) return false;
   const pair = `${ids.tid}:${ids.cid}`;
   if (readFirstLine(join(stateDir(root), STOPPED)) === pair) return false;
-  if (readFirstLine(join(stateDir(root), COMPLETED)) === pair) return false;
+  if (!ignoreCompleted && readFirstLine(join(stateDir(root), COMPLETED)) === pair) return false;
   return true;
 }
 
