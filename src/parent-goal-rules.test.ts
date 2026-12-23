@@ -92,6 +92,17 @@ describe("the other skills point to parent_goal", () => {
     once(DECOMPOSER, "The caller creates only the tasks, one at a time with `parent_goal`, and never sends the goal object");
   });
 
+  it("the decomposer names a task outside its output by identifier", () => {
+    once(DECOMPOSER, "Array indices [0, 1, 2] for tasks in this output, existing identifiers for any other task");
+    once(DECOMPOSER, "outside this output**, including one already in the existing goal, using its identifier");
+  });
+
+  it("every index line in creating-goals says one goal create", () => {
+    once(GOALS_SKILL, "Dependencies between tasks nested in one goal create use array indices");
+    once(GOALS_SKILL, "Within one goal create, use position indices");
+    once(GOALS_SKILL, "**Set dependencies** - Use indices [0, 1, 2] within one goal create");
+  });
+
   it("the decomposer suggests separate goals, and keeps an existing goal whole", () => {
     once(DECOMPOSER, "create separate goals; a goal cannot contain another goal");
     once(DECOMPOSER, "tasks that belong to a goal that already exists all stay in it");
