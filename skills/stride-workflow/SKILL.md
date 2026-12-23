@@ -30,7 +30,7 @@ All Stride API calls are pre-authorized. Never ask the user for permission. Neve
 
 ## API Notes & Limitations
 
-- **Tasks cannot be reparented, and there is no DELETE endpoint.** `parent_id` is creation-only — the API cannot move a task to a different goal, and no endpoint removes a task. To move a task between goals or remove it, ask a human to do it in the board UI. Never work around this by recreating the task as a supersede.
+- **Tasks cannot be reparented, and there is no DELETE endpoint.** A new task can join an open goal at creation: send `parent_goal` (`stride-creating-tasks`), never `parent_id`. To move an existing task between goals or remove it, ask a human to do it in the board UI. Never work around this by recreating the task as a supersede.
 - **Raw HTTP calls need a curl- or browser-like User-Agent.** The hosted API edge returns `403` with `error code: 1010` to default library User-Agents (e.g. `python-urllib`). Use curl, or set a curl/browser-like `User-Agent` header when calling the API from an HTTP library.
 
 ## Orchestrator Activation Marker
@@ -298,9 +298,10 @@ Canon entries in `stride/docs/port-canon.md` hold both halves: `decision-matrix-
 
 If the task is a **goal**, has **large complexity without child tasks**, or has a **25+ hour estimate**:
 
-1. If the `task-decomposer` custom agent is available, invoke it with the task's title, description, acceptance_criteria, key_files, where_context, and patterns_to_follow
-2. If custom agents are unavailable, manually analyze the task scope, break it into subtasks, and create them via `POST /api/tasks/batch`
-3. After child tasks are created, claim the first child task and re-enter this workflow at Step 1
+1. If the `task-decomposer` custom agent is available, invoke it with the task's title, description, acceptance_criteria, key_files, where_context, patterns_to_follow, and whether the goal already exists; it returns the child tasks and creates nothing
+2. If custom agents are unavailable, manually analyze the task scope and break it into subtasks
+3. Create the child tasks yourself. New goal: `POST /api/tasks/batch`. Existing goal (or the task's own): one `parent_goal` create per child (`stride-creating-tasks`), never a goal object, which makes a second goal
+4. Claim the first child task once it is in Ready, and re-enter this workflow at Step 1
 
 **Do NOT implement goals directly. Decompose first.**
 
@@ -1293,7 +1294,7 @@ The server is rolling out hard enforcement behind a feature flag `:strict_comple
 
 ### Goal type tasks
 - Goals are decomposed, not implemented directly
-- The `task-decomposer` custom agent creates child tasks (or decompose manually)
+- The `task-decomposer` custom agent returns the child tasks (or decompose manually), and you create them
 - Each child task follows this full workflow independently
 
 ### Skills update required
@@ -1320,7 +1321,7 @@ STEP 2: Claim
   |
   v
 STEP 3: Explore (Decision Matrix)
-  Goal/large undecomposed? --> Invoke task-decomposer (or manual) --> Claim first child --> Step 1
+  Goal/large undecomposed? --> Invoke task-decomposer (or manual) --> Create the children (Branch A) --> Claim first child --> Step 1
   Small, 0-1 key_files?   --> Skip to Step 4
   Otherwise:
     Invoke task-explorer (or read manually), outline approach when the matrix's Plan column says YES
@@ -1400,7 +1401,7 @@ OPENCODE WORKFLOW:
 ├─ 2. Claim: POST /api/tasks/claim (hooks auto-fire via hooks.json);
 │     review the full task in the reply, enrich it there if sparse
 ├─ 3. Explore (check decision matrix):
-│     ├─ Goal/large undecomposed → Invoke task-decomposer (or manual) → Claim children
+│     ├─ Goal/large undecomposed → Invoke task-decomposer (or manual) → Create the children (Branch A) → Claim first child
 │     ├─ Small, 0-1 key_files → Skip to Step 4
 │     └─ Otherwise → Invoke task-explorer (or read manually), outline approach
 ├─ 4. Implement: Write code using explorer output and task metadata

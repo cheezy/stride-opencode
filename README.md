@@ -212,6 +212,8 @@ The `stride-creating-tasks`, `stride-enriching-tasks`, and `stride-workflow` ski
 
 (v1.18.0+) The `stride-creating-tasks` and `stride-creating-goals` skills document the optional `created_by_agent` field — set it to the plugin's own agent name (`"OpenCode"`, the same value sent as `agent_name` on claim/complete) so the `/agents` feed attributes the creating agent instead of a `?`. It is create-only and forbidden on `PATCH`, and the server propagates a batch goal's value to every nested child task.
 
+The `stride-creating-tasks` skill also documents the optional `parent_goal` field of `POST /api/tasks`, the identifier of an open goal on the board, which adds a new task to an existing goal. An existing task still cannot be moved to another goal or deleted through the API.
+
 ## Subagents
 
 | Agent | Mode | Purpose |

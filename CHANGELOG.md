@@ -24,6 +24,20 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+### Added
+
+- **`parent_goal`: add a task to an existing goal** (W3317, a port of stride W3313). `stride-creating-tasks` documents the `task.parent_goal` field of `POST /api/tasks`: the identifier of an open goal on the token's board, on a `work` or `defect` create only, with the `422` reasons and what to do about each. The assignee is not inherited, and `parent_id` is never sent. An older server ignores the field, so the skill says to check `parent_id` in the response. `stride-creating-goals`, the decomposition steps in `stride-subagent-workflow` and `stride-workflow`, and the limitations note in `stride-workflow` point to it. An existing task still cannot be moved to another goal or deleted through the API. No canon entry changed. `src/parent-goal-rules.test.ts` checks the text.
+- **Not applicable here:** stride's sentence that the one-per-claim follow-up cap covers a task created this way (this port documents no such cap).
+
+### Fixed
+
+- **An existing goal is filled, not duplicated** (W3317, a port of stride W3313). The decomposition branch in `stride-workflow` sent the children to the batch endpoint even when their goal existed, which creates a second goal. It now has its own step for creating them: the batch endpoint for a new goal, and one `parent_goal` create per child when the goal exists or when the task being split already belongs to one. The first child is claimed once it is in Ready. `stride-enriching-tasks` says to add `parent_goal` before sending, the workflow and decision card in `stride-creating-goals` ask first whether the goal exists, and `stride-creating-tasks` and `stride-creating-goals` allow array indices only inside one goal create (stride's `stride-creating-goals` does not say this yet).
+- **The decomposer is told when the goal already exists** (W3317, a port of stride W3313). Its output is always a goal object, so both callers now pass that fact, and `task-decomposer` says that the caller then creates only the tasks. `stride-workflow` no longer says that the agent creates them, and its flowchart and quick reference card now show the step that does (stride's quick reference card does not show it yet).
+- **The decomposer no longer suggests sub-goals** (W3317, a port of stride W3313). A goal cannot contain another goal, and the server refuses one, so `task-decomposer` now says to create separate goals when a new one would need more than 8 tasks, and to keep the tasks of an existing goal in it.
+- `stride-subagent-workflow` no longer says to skip decomposition for every `work` and `defect` task. A large one with no children, or one with a 25+ hour estimate, is split, as its own trigger already said (W3317, a port of stride W3313). Its list also no longer skips a `small` or `medium` goal, which the decision matrix always decomposes.
+
 ## [1.51.0] - 2026-12-23
 
 ### Changed — every edge case needs a unit test (W3355, a port of stride W3346)
