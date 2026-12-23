@@ -54,7 +54,7 @@ Identify natural boundaries where the goal splits into independent units of work
    - Best for: goals building multiple related components
 
 4. **By workflow step** — separate sequential operations
-   - Setup task → Core implementation → Polish/edge cases → Testing
+   - Setup task → Core implementation → Polish/edge cases, each with its unit test → Testing
    - Best for: goals with clear sequential phases
 
 **Boundary rules:**
@@ -162,9 +162,11 @@ Every decomposed task MUST include all fields required by stride-creating-tasks:
 
 A decomposed task MAY also carry an optional free-form `technical_details` object (any keys — data shapes, gotchas, decisions, or reference links surfaced during scope analysis). It is never required and is **not** one of the five review_queue-scored fields, so leaving it as `{}` or omitting it is fine. Because it is free-form, never record secrets (tokens, passwords, credentials) in it.
 
+**Every edge case gets a unit test.** An edge case is a known boundary condition: you can already say what goes in and what must come out. Exploratory testing is there to discover the unknown, so no `edge_cases` entry is ever written up as a session. Write one condition per entry, and pair each with a matching `unit_tests` entry that names the test checking it. A unit test here means an automated test of that one condition, even one that has to start a local server to see it. Leave edge cases out of `manual_tests`; a risk whose expected result you cannot state yet belongs there instead. The shape of `testing_strategy` and the API's validation of it are unchanged.
+
 **Author a `behaviour_test_matrix` by default — a full seven-category matrix, never a partial one.** Each child task with testable behaviour gets one, which is the same rule `agents/task-enricher.md` applies: whenever the child's `testing_strategy` lists a unit or integration test, give that child a matrix with a row for every one of the seven fixed categories, each row naming a real test or waived with `na_reason`. A category that does not fit the change is a row to waive, not a reason to drop the field, and filler rows are never the answer. The row shape is owned by `stride-creating-tasks`; if it and this section ever disagree, that skill wins.
 
-If a child's `testing_strategy` holds only `manual_tests`, author the matrix when those checks exercise behaviour the change adds or alters — `type: "manual"` rows, each `test_name` one of the listed `manual_tests` entries — and leave it out, saying why, when they only proof-read documentation, copy or configuration.
+If a child's `testing_strategy` holds only `manual_tests`, author the matrix when those checks exercise behaviour the change adds or alters — `type: "manual"` rows, each `test_name` one of the listed `manual_tests` entries — and leave it out, saying why, when they only proof-read documentation, copy or configuration. A `Boundary` or `Null / empty` row is never manual, because it describes an edge case: name a unit test in it and add that test to `unit_tests`, or waive the row when the change has no such condition.
 
 **Leave it out only for a child with no testable behaviour** — a pure documentation, copy or configuration change — and record the reason in one sentence of that child's `description`, for example `No behaviour_test_matrix: configuration-only change, nothing testable.` An unexplained omission reads as an oversight.
 
@@ -367,7 +369,7 @@ Migration → Context → LiveView → Template
             {"step_type": "command", "step_text": "mix credo --strict", "expected_result": "No issues", "position": 1}
           ],
           "testing_strategy": {
-            "unit_tests": ["Test create_comment/2 with valid attrs", "Test create_comment/2 with invalid attrs", "Test list_comments_for_task/1", "Test delete_comment/1"],
+            "unit_tests": ["Test create_comment/2 with valid attrs", "Test create_comment/2 with invalid attrs", "Test list_comments_for_task/1", "Test delete_comment/1", "Test create_comment/2 rejects an empty body", "Test create_comment/2 returns an error for a task that does not exist", "Test create_comment/2 refuses a user without access to the task"],
             "integration_tests": ["Test comment association with task and user"],
             "edge_cases": ["Empty comment body", "Comment on non-existent task", "Comment by unauthorized user"],
             "coverage_target": "100% for comment context functions"
@@ -401,10 +403,10 @@ Migration → Context → LiveView → Template
             {"step_type": "manual", "step_text": "Open a task, post a comment, verify it appears immediately", "expected_result": "Comment appears with author and timestamp", "position": 1}
           ],
           "testing_strategy": {
-            "unit_tests": ["Test comment form renders", "Test comment submission creates comment", "Test comment list displays existing comments"],
+            "unit_tests": ["Test comment form renders", "Test comment submission creates comment", "Test comment list displays existing comments", "Test a comment at the maximum length is accepted", "Test a task with no comments shows the empty state"],
             "integration_tests": ["Test full comment flow: open task, submit comment, see it appear"],
-            "manual_tests": ["Verify comment UI in both light and dark mode"],
-            "edge_cases": ["Long comment text wrapping", "Many comments scrolling"],
+            "manual_tests": ["Verify comment UI in both light and dark mode", "Explore long comment threads to discover layout or scrolling problems"],
+            "edge_cases": ["Comment at the maximum length", "Task with no comments"],
             "coverage_target": "100% for comment LiveView handlers"
           },
           "security_considerations": [
@@ -435,7 +437,7 @@ Migration → Context → LiveView → Template
             {"step_type": "command", "step_text": "mix credo --strict", "expected_result": "No issues", "position": 1}
           ],
           "testing_strategy": {
-            "unit_tests": ["Test parse_mentions/1 extracts usernames", "Test resolve_mentions/1 maps to user records", "Test format_mentions/1 produces highlighted HTML"],
+            "unit_tests": ["Test parse_mentions/1 extracts usernames", "Test resolve_mentions/1 maps to user records", "Test format_mentions/1 produces highlighted HTML", "Test resolve_mentions/1 ignores an unknown username", "Test parse_mentions/1 returns every mention in one comment", "Test parse_mentions/1 ignores @ followed by special characters"],
             "integration_tests": ["Test mention in comment resolves to correct user"],
             "edge_cases": ["@nonexistent_user", "Multiple @mentions in one comment", "@ followed by special characters"],
             "coverage_target": "100% for mentions module"
@@ -469,7 +471,7 @@ Migration → Context → LiveView → Template
             {"step_type": "command", "step_text": "mix test test/kanban/tasks_test.exs", "expected_result": "Comment + notification integration tests pass", "position": 1}
           ],
           "testing_strategy": {
-            "unit_tests": ["Test deliver_mention_notification/3 generates correct email", "Test email contains comment text and task link"],
+            "unit_tests": ["Test deliver_mention_notification/3 generates correct email", "Test email contains comment text and task link", "Test no email is sent to a mentioned user without an address", "Test no email is sent when users mention themselves"],
             "integration_tests": ["Test comment creation with mention triggers notification"],
             "edge_cases": ["User mentioned but has no email", "User mentions themselves"],
             "coverage_target": "100% for notification delivery"

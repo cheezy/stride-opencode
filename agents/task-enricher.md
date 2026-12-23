@@ -129,11 +129,13 @@ No similar feature exists?
    - Factory/fixture patterns
    - Assertion style
 3. **Generate test cases** based on the task's scope:
-   - `unit_tests`: One per public function being added/modified
+   - `unit_tests`: One per public function being added/modified, plus one for each `edge_cases` entry
    - `integration_tests`: End-to-end scenarios for the feature
    - `manual_tests`: Visual/UX verification if UI is involved
-   - `edge_cases`: Null inputs, empty lists, concurrent access, permission boundaries
+   - `edge_cases`: Boundary conditions with a known result: null inputs, empty lists, concurrent access, permission boundaries
    - `coverage_target`: e.g., "100% for new/modified functions"
+
+   **Every edge case gets a unit test.** An edge case is a known boundary condition: you can already say what goes in and what must come out. Exploratory testing is there to discover the unknown, so no `edge_cases` entry is ever written up as a session. Write one condition per entry, and pair each with a matching `unit_tests` entry that names the test checking it. A unit test here means an automated test of that one condition, even one that has to start a local server to see it. Leave edge cases out of `manual_tests`; a risk whose expected result you cannot state yet belongs there instead. The shape of `testing_strategy` and the API's validation of it are unchanged.
 
 4. **Project those test cases onto a `behaviour_test_matrix`.** The `unit_tests` / `integration_tests` / `manual_tests` / `edge_cases` you just generated are already the raw material — the matrix restates them one behaviour at a time, each paired with the test that covers it, across **seven fixed categories**. Emit one row per category, in this canonical order:
 
@@ -152,7 +154,7 @@ No similar feature exists?
    - `category` — exactly one of the seven strings above. No other value is accepted.
    - `behaviour` — what the code should do, in one line (e.g. `"rejects an expired claim"`).
    - `test_name` — the **real** test covering it: a test file you just mapped, or `path/to/test.exs — "test name"` for a test you are planning. Prefer a test *name* over a bare `file:line` — the test does not exist yet at enrichment time, so a line number is invented and goes stale immediately. Never invent a path: use only test files you actually located.
-   - `type` — `"unit"`, `"integration"`, or `"manual"`, or a `/`-joined combination like `"unit / manual"`.
+   - `type` — `"unit"`, `"integration"`, or `"manual"`, or a `/`-joined combination like `"unit / manual"`. A `Boundary` or `Null / empty` row is never `"manual"`: it describes an edge case, so it names a unit test or is waived when the change has no such condition.
    - `status` — **always `"planned"`** for rows you author during enrichment. The implementing agent advances a row to `"passing"` / `"failing"` as its test is written and run; `"failing"` and `"passing"` are never correct at enrichment time. Use `"not_applicable"` only to waive a row (see below).
    - `na_reason` — required on a waived row. One line saying why the category needs no test here.
    - `position` — integer >= 0, row order. Emit the rows in that order too; nothing re-sorts the array.
@@ -497,14 +499,17 @@ Your response is a single JSON object matching the Stride API task schema. Examp
     "unit_tests": [
       "Test paginated query returns correct page size",
       "Test page parameter defaults to 1",
-      "Test out-of-range page returns empty list"
+      "Test out-of-range page returns empty list",
+      "Test an empty task list renders the empty state",
+      "Test exactly 25 tasks fill one page with no next page",
+      "Test an invalid page parameter falls back to page 1"
     ],
     "integration_tests": [
       "Test full pagination flow: load page, click next, verify new results"
     ],
     "manual_tests": [
       "Visual verification of pagination controls",
-      "Test with 0, 1, 25, and 100+ tasks"
+      "Explore paging through a long task list to discover confusing navigation"
     ],
     "edge_cases": [
       "Empty task list (0 tasks)",
@@ -554,7 +559,7 @@ Your response is a single JSON object matching the Stride API task schema. Examp
       "category": "Null / empty",
       "behaviour": "A board with no tasks renders the empty state rather than pagination controls",
       "test_name": "test/kanban_web/live/task_live/index_test.exs — \"renders the empty state with no tasks\"",
-      "type": "integration",
+      "type": "unit",
       "status": "planned",
       "position": 3
     },

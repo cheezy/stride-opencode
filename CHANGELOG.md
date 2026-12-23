@@ -24,6 +24,17 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.51.0] - 2026-12-23
+
+### Changed — every edge case needs a unit test (W3355, a port of stride W3346)
+
+- **The rule.** An edge case is a known boundary condition, so a unit test covers it and nothing else does; exploratory testing is there to discover the unknown. A unit test here means an automated test of that one condition.
+- **The reviewer.** `agents/task-reviewer.md` raises an Important `testing` issue for an `edge_cases` entry with no unit test that runs. A skipped test, a wider integration test, a manual check, and a matrix row that is waived or deferred no longer settle one. An edge case written under `manual_tests` is held to the same rule. New behaviour with no test is an issue whether or not the task listed it. An empty list raises nothing by itself, and the JSON block and `schema_version` are unchanged.
+- **The workflow.** Step 4 of `stride-workflow` requires a unit test for every entry, and for an edge case put under `manual_tests`, and `completion_notes` names it. The checklist in `stride-completing-tasks` checks that before completion.
+- **Authoring.** `stride-creating-tasks`, `stride-creating-goals`, `stride-enriching-tasks`, `task-enricher` and `task-decomposer` ask for a matching `unit_tests` entry per edge case, one condition to an entry, and every example that lists edge cases now carries them (`stride-creating-goals` has no such example). A `Boundary` or `Null / empty` matrix row is never manual: it names a unit test or is waived.
+- **Exploratory testing.** The gate is unchanged and still fires on `manual_tests` only. A manual test that only states an edge case is left to a unit test instead of becoming a charter.
+- `src/workflow-rationale.test.ts` checks each of these rules.
+
 ## [1.50.0] - 2026-12-22
 
 ### Added — hook outcomes (W3285, a port of stride W3280)

@@ -139,12 +139,14 @@ List sibling modules in the same directory as `key_files`. Find the closest anal
 
 Map each `key_file` to its corresponding test file (e.g., `lib/foo.ex` → `test/foo_test.exs`). Read existing tests to learn helper modules, factories, and assertion style. Generate `unit_tests`, `integration_tests`, `manual_tests`, `edge_cases`, and `coverage_target`.
 
+**Every edge case gets a unit test.** An edge case is a known boundary condition: you can already say what goes in and what must come out. Exploratory testing is there to discover the unknown, so no `edge_cases` entry is ever written up as a session. Write one condition per entry, and pair each with a matching `unit_tests` entry that names the test checking it. A unit test here means an automated test of that one condition, even one that has to start a local server to see it. Leave edge cases out of `manual_tests`; a risk whose expected result you cannot state yet belongs there instead. The shape of `testing_strategy` and the API's validation of it are unchanged.
+
 **`behaviour_test_matrix` (built here):** Project the behaviours the change must satisfy onto a `behaviour_test_matrix` — an array of rows, each pairing one behaviour with the real test that covers it — by mapping the `unit_tests` / `integration_tests` / `manual_tests` / `edge_cases` you just derived onto the **7 fixed categories**. If you produced test cases above, emit the matrix: that is the normal outcome. It is **not** one of the five review_queue-scored fields, so a legitimately absent matrix is never an empty pill — but omit it only when the task has no testable behaviour at all (a pure copy, docs, or config change), never just because some categories don't apply (that is what `na_reason` is for), and never emit filler rows:
 
 - `category` — exactly one of `"Happy path"`, `"Boundary"`, `"Error / exception"`, `"Null / empty"`, `"Concurrency"`, `"Lifecycle / wiring"`, `"Contract / serialization"`. No other value is accepted.
 - `behaviour` — what the code should do, in one line (e.g. `"rejects an expired claim"`).
 - `test_name` — the **real** test covering it: the test file you just mapped, or `path/to/test.exs — "test name"` for a test you plan to add. Prefer a test name over a bare `file:line` — the test does not exist yet at enrichment time, so a line number is invented and goes stale immediately. Never invent a path either: use only test files you located by searching the repo, the same rule `key_files` follows.
-- `type` — `"unit"`, `"integration"`, or `"manual"`, or a `/`-joined combination like `"unit / manual"`.
+- `type` — `"unit"`, `"integration"`, or `"manual"`, or a `/`-joined combination like `"unit / manual"`. A `Boundary` or `Null / empty` row is never `"manual"`: it describes an edge case, so it names a unit test or is waived when the change has no such condition.
 - `status` — one of `"planned"`, `"passing"`, `"failing"`, `"not_applicable"` (an omitted status defaults to `"planned"`). Write `"planned"` explicitly for every row you author during enrichment; the implementing agent advances it to `"passing"` / `"failing"` as the test is written and run. `"not_applicable"` is for waived rows only.
 - `na_reason` — required when the row is waived (`status: "not_applicable"`, or an N/A `test_name`). One line saying why the category needs no test here, e.g. `"No shared state — single-writer preference update, no concurrent path exists"`.
 - `position` — integer >= 0, row order. The API does not reject a row missing it, but it is how a row records its intended order, so always supply it — and emit the rows in that order too, since nothing re-sorts the array.
@@ -294,7 +296,7 @@ The following shows a defect task after enrichment. `title`, `type`, and `descri
     {"step_type": "manual", "step_text": "Open a task with comments and verify timestamps appear next to each comment", "expected_result": "Each comment shows a human-readable timestamp", "position": 2}
   ],
   "testing_strategy": {
-    "unit_tests": ["Test comment render includes inserted_at timestamp"],
+    "unit_tests": ["Test comment render includes inserted_at timestamp", "Test a comment created just now shows a current timestamp", "Test a comment from a previous year shows the full date"],
     "integration_tests": ["Test task detail view displays comments with timestamps"],
     "manual_tests": ["Visual verification that timestamps appear and are readable in both light and dark mode"],
     "edge_cases": ["Comment created just now", "Comment from previous year (shows full date)"],
