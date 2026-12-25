@@ -954,7 +954,7 @@ A missing `## after_goal` section parses as a clean no-op (`exit_code: 0`, empty
 
 ### Hook Environment Variables
 
-The server populates `hook.env` and the plugin forwards every key into the child process environment. The variable set differs by hook (`TASK_*` for the four task-scoped hooks, `GOAL_*` for `after_goal`); `BOARD_*`, `COLUMN_*`, `AGENT_NAME`, and `HOOK_NAME` are present across all five.
+The server populates `hook.env` and the plugin forwards the keys into the child process environment: from a claim, only the ones in this table and only from the claim's own reply; from the other calls, every key except the diff base (`TASK_BASE_REF`, `TASK_BASE_REF_TRUSTED`). The variable set differs by hook (`TASK_*` for the four task-scoped hooks, `GOAL_*` for `after_goal`); `BOARD_*`, `COLUMN_*`, `AGENT_NAME`, and `HOOK_NAME` are present across all five.
 
 | Variable | `before_doing` / `after_doing` / `before_review` / `after_review` | `after_goal` |
 |---|:---:|:---:|

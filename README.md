@@ -393,11 +393,12 @@ While a task is claimed, the plugin tells the Stride server the agent is still w
 
 - **When.** From `tool.execute.before` and `tool.execute.after` on every tool call, at most once a minute, and between the commands of a `.stride.md` section (never before its first command) once the last post is more than 60 seconds old. A single command that runs longer than 60 seconds sends nothing until it ends.
 - **What.** `POST /api/tasks/<id>/activity` to the API URL in `.stride_auth.md`, with the claim id the claim response carried (written to `.stride-env-cache` as `TASK_CLAIM_ID`), the agent name and this plugin's name and version. Nothing from the tool input, a hook's output or the task is sent. An older server sends no claim id, so nothing goes out; a server with no activity route answers 404, which is logged once.
+- **Other text in the claim's output.** The plugin takes the one claim reply out of whatever else that call printed (D517, a port of stride D511), never out of a response an earlier call saved. When there is no reply, a cut-off one, a whole one with a cut-off object after it, two that differ, or one that repeats the claim id already stored, it saves no id and adds one fixed line to the end of the claim's own tool result: what the claim loses and how to repair it. The line quotes no reply text, token or URL and never fails the call. An older server's reply and a refused claim add nothing. When OpenCode cuts a very large output, the reply counts as cut off.
 - **Never in the way.** The post runs in the background with a 2-second limit and is never awaited on the tool path; a failure is written to `.stride/heartbeat.log` and never fails or slows a tool call or a hook.
 - **The stop message.** When a heartbeat gets a 409 with `claim_released`, `claim_expired` or `not_claim_holder`, the heartbeat stops for that claim and the fixed line `this task is no longer yours - stop and run the next-task step` is added, once, to the end of the next ordinary tool result, so the agent stops working a task that is no longer its own. Nothing from the server's response is added to it. Any other 409 stops the heartbeat with no message.
 - **Turning it off.** Set `STRIDE_LIVE_REPORTING` to `0`, `false`, `off` or `no`, or put a line `live_reporting: off` in `.stride.md` outside a code fence.
 
-**What this runtime cannot do as stride does.** OpenCode has no PostToolUse JSON channel with separate `additionalContext` and `systemMessage` fields, so the stop message is appended to the text of the next tool result instead, the same carrier as the plugin update notice. It is never attached to a Stride API call's output (anything under `/api/tasks` or `/api/agent`, whose reply the agent parses as JSON) or to a result with no text; it waits on disk for the next usable result. Whether `tool.execute.after` fires for a failed tool call is up to the host, so the message may wait for the next one that completes.
+**What this runtime cannot do as stride does.** OpenCode has no PostToolUse JSON channel with separate `additionalContext` and `systemMessage` fields, so the stop message is appended to the text of the next tool result instead, the same carrier as the plugin update notice. It is never attached to a Stride API call's output (the claim warning above is the one text that is; anything under `/api/tasks` or `/api/agent`, whose reply the agent parses as JSON) or to a result with no text; it waits on disk for the next usable result. Whether `tool.execute.after` fires for a failed tool call is up to the host, so the message may wait for the next one that completes.
 
 ### The session signal between tasks
 
@@ -513,6 +514,7 @@ When skills reference tool names from other platforms, use OpenCode equivalents:
 - Environment variables (`$TASK_ID`, `$TASK_TITLE`, etc.) are extracted from the claim API response
 - They are only available after a successful claim in the same session
 - If variables are missing, the claim response may not have included the expected fields
+- A claim passes on only the variables the server documents (`TASK_*`, `BOARD_*`, `COLUMN_*`, `AGENT_NAME`, `HOOK_NAME`), and only from its own reply
 
 ### Skills not discovered
 

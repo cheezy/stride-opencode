@@ -353,6 +353,8 @@ POST /api/tasks/claim
 
 **Critical:** `before_doing_result` is REQUIRED. The API will reject requests without it.
 
+**The claim command prints nothing but the reply.** No `ls`, `cat`, `echo` or `curl -w` in it: run them as separate commands. The plugin reads the claim id from this command's output. It can usually pick the reply out of other text, but not from a cut-off reply or two different ones, and then the claim gets no heartbeats and no step events and can expire while you work. If the plugin warns that it could not save a claim id, do what the warning says at once.
+
 **`skills_version` (optional):** send the installed `opencode-stride` package
 version — read it from the plugin's `package.json` `version` field; never
 hardcode a value that will rot. The server compares it against the current

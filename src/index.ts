@@ -42,7 +42,8 @@ import {
   versionText,
   type PackageJsonReader,
 } from "./version-check";
-import { takeStopNotice, plainClaimId, type HeartbeatDeps } from "./heartbeat";
+import { takeStopNotice, plainClaimId, readCacheIds, type HeartbeatDeps } from "./heartbeat";
+import { CLAIM_WARNING, readClaimOutput } from "./claim-reply";
 import {
   agentStepPost,
   agentStepPre,
@@ -116,6 +117,14 @@ export {
   TASK_FILE_IDENTIFIER,
   TASK_FILE_STRING_ID,
 } from "./task-file";
+export {
+  CLAIM_WARNING,
+  readClaimOutput,
+  topLevelObjects,
+  type ClaimOutput,
+  type ClaimOutputKind,
+  type TopLevelObject,
+} from "./claim-reply";
 export {
   downloadAttachments,
   removeAttachments,
@@ -570,6 +579,48 @@ export function extractHookEnvFromResponse(
     // null/object/array values are skipped — no invented values
   }
   return env;
+}
+
+/**
+ * (D517) The variables the server documents for a claim's before_doing hook. A
+ * claim's output is untrusted, so its env block sets these and nothing else:
+ * never TASK_CLAIM_ID or the diff base, and never PATH or the like.
+ */
+const CLAIM_ENV_KEYS: ReadonlySet<string> = new Set([
+  "TASK_ID",
+  "TASK_IDENTIFIER",
+  "TASK_TITLE",
+  "TASK_DESCRIPTION",
+  "TASK_STATUS",
+  "TASK_COMPLEXITY",
+  "TASK_PRIORITY",
+  "TASK_NEEDS_REVIEW",
+  "BOARD_ID",
+  "BOARD_NAME",
+  "COLUMN_ID",
+  "COLUMN_NAME",
+  "AGENT_NAME",
+  "HOOK_NAME",
+]);
+
+/**
+ * (D517) The before_doing env of a claim's own reply, or null when the reply is
+ * not proven to be the task being recorded: its `data.id`, and the env block's
+ * own TASK_ID when it names one, must be `taskId`. A refused claim has no
+ * `data.id`, and output with no reply arrives here as "".
+ */
+export function claimHookEnv(
+  replyText: string,
+  taskId: string | undefined,
+): EnvCache | null {
+  const id = taskDataFrom(replyText)?.id;
+  if (id === undefined || id === null || String(id) !== taskId) return null;
+  const env = Object.fromEntries(
+    Object.entries(extractHookEnvFromResponse(replyText, "before_doing")).filter(([key]) =>
+      CLAIM_ENV_KEYS.has(key),
+    ),
+  );
+  return (env.TASK_ID ?? taskId) === taskId ? env : null;
 }
 
 // --- Plugin export ---
@@ -1317,17 +1368,29 @@ export const StridePlugin: Plugin = async (input) => {
       const hookName = detectHook("after", command);
       if (!hookName) return;
 
+      // (D517) A claim command can print other text around the reply. The
+      // claim id, the hook env and the task file come only from the one reply
+      // found in THIS call's own output. With no reply there, the TASK_*
+      // identity still falls back to the saved response through responseText.
+      // Every other command's output is read as before.
+      const claim =
+        hookName === "before_doing"
+          ? readClaimOutput(coerceOutputText(output), readCacheIds(projectDir)?.cid ?? "")
+          : null;
+      const ownOutput: unknown = claim ? claim.text : output;
+      let claimEnv: EnvCache = {};
+
       // (W1637) Persist the current response to the canonical file when it is
       // complete valid JSON — a valid current output overwrites a stale
       // prior-call file; a truncated one leaves the good file intact.
-      await captureCanonicalResponse(projectDir, output);
+      await captureCanonicalResponse(projectDir, ownOutput);
 
       // (W1497/W1637) One JSON-text view of the response for every consumer
       // below — the claim-time derivation, the per-hook server env extraction,
       // and the after_goal detection + env. Prefers the canonical file (which
       // the API curl tee'd in full) over the harness-truncatable `output`,
       // falling back to the raw output when no file is present.
-      const responseText = await preferCanonicalResponseText(projectDir, output);
+      const responseText = await preferCanonicalResponseText(projectDir, ownOutput);
 
       // (W2530) The claimed task whose attachments this call downloads. Per
       // call, never plugin-scoped, so no other call's task can reach it.
@@ -1349,7 +1412,7 @@ export const StridePlugin: Plugin = async (input) => {
       }
 
       // Cache environment variables from claim response
-      if (hookName === "before_doing" && output) {
+      if (claim && output) {
         let envExtracted = false;
         if (responseText) {
           // (W1496) Fresh assignment, not a merge — a prior task's leftover
@@ -1360,6 +1423,8 @@ export const StridePlugin: Plugin = async (input) => {
           // AFTER the ## before_doing section's `git pull` (D142/D132).
           envCache = { ...extractEnvFromResponse(responseText) };
           envExtracted = true;
+        } else {
+          await loadEnvCacheIfEmpty();
         }
         // (D142) A claim opens a new task window: reset the once-per-window
         // snapshot-base memoization so the next after_doing re-resolves.
@@ -1370,8 +1435,10 @@ export const StridePlugin: Plugin = async (input) => {
         // collision. HOOK_NAME stays out of the cache: persisting it would
         // deliver a stale routing value to later hooks (it still reaches
         // before_doing commands ephemerally via extraEnv below).
-        const { HOOK_NAME: _ephemeralHookName, ...persistable } =
-          extractHookEnvFromResponse(responseText, "before_doing");
+        // (D517) Only from this claim's own proven reply, never `responseText`.
+        const provenEnv = claimHookEnv(claim.text, envCache.TASK_ID);
+        claimEnv = provenEnv ?? {};
+        const { HOOK_NAME: _ephemeralHookName, ...persistable } = claimEnv;
         Object.assign(envCache, persistable);
         // (W3253, port of stride W3188) TASK_CLAIM_ID from the claim response's
         // ROOT `claim_id`, a sibling of `data` and `hook`. Read from THIS call's
@@ -1380,20 +1447,9 @@ export const StridePlugin: Plugin = async (input) => {
         // names. Anything else writes no key, so a server hook env can never
         // supply one and an older server's claim gets no heartbeat.
         delete envCache.TASK_CLAIM_ID;
-        try {
-          const claimRoot = peelPayloadRoot(coerceOutputText(output));
-          const claimId = plainClaimId(claimRoot?.claim_id);
-          const claimData = claimRoot?.data as { id?: unknown } | undefined;
-          if (
-            claimId !== null &&
-            envCache.TASK_ID !== undefined &&
-            claimData &&
-            String(claimData.id) === envCache.TASK_ID
-          ) {
-            envCache.TASK_CLAIM_ID = String(claimId);
-          }
-        } catch {
-          // never fatal: no claim id means no heartbeat
+        const claimId = plainClaimId(peelPayloadRoot(claim.text)?.claim_id);
+        if (provenEnv !== null && claimId !== null) {
+          envCache.TASK_CLAIM_ID = String(claimId);
         }
         // Clear any stale changed-files snapshot and upload-state from a prior
         // task (W1094 — a stale 2xx would suppress the new task's self-heal).
@@ -1417,6 +1473,10 @@ export const StridePlugin: Plugin = async (input) => {
               // never fatal
             }
           }
+        } else if (readCacheIds(projectDir)?.cid) {
+          // (D517) Nothing named a task, so the cached identity stays, but an
+          // earlier claim's id must not go on sending heartbeats.
+          await writeEnvCache(projectDir, envCache);
         }
         // (W2300) Save the claimed task to .stride/.task-<stem>.json. The data
         // comes from THIS call's own output and never from `responseText`:
@@ -1425,17 +1485,25 @@ export const StridePlugin: Plugin = async (input) => {
         // task under its name (the D226 trap). A body that does not parse, or
         // carries no `.data` object, saves nothing. A failed save is announced
         // by writeTaskFile and never fails the claim.
-        try {
-          const claimed = taskDataFrom(coerceOutputText(output));
-          if (claimed) {
-            await writeTaskFile(projectDir, claimed);
-            // (W2530) The attachment list comes from this same own-output
-            // object, for the same D226 reason; the download itself waits
-            // until the ## before_doing section has run.
-            claimedForAttachments = claimed;
+        const claimed = taskDataFrom(claim.text);
+        if (claimed) {
+          await writeTaskFile(projectDir, claimed);
+          // (W2530) The attachment list comes from this same own-output
+          // object, for the same D226 reason; the download itself waits
+          // until the ## before_doing section has run.
+          claimedForAttachments = claimed;
+        }
+        // (D517) Tell the agent, in the tool result's text, when this claim
+        // ends without its id on disk, where the heartbeat reads it. An older
+        // server sends no id and a refused claim has nothing to report on.
+        if (claim.kind === "reply" || claim.kind === "unreadable") {
+          const saved = envCache.TASK_CLAIM_ID;
+          if (
+            (saved === undefined || readCacheIds(projectDir)?.cid !== saved) &&
+            hasTextOutput(output)
+          ) {
+            output.output = [output.output, CLAIM_WARNING].filter(Boolean).join("\n\n");
           }
-        } catch {
-          // Never fatal: coerceOutputText can throw on a cyclic host object.
         }
       }
 
@@ -1539,7 +1607,7 @@ export const StridePlugin: Plugin = async (input) => {
         const result = await executeCommands(
           hookName,
           commands,
-          extractHookEnvFromResponse(responseText, hookName),
+          claim ? claimEnv : extractHookEnvFromResponse(responseText, hookName),
           /^[0-9]{1,18}$/.test(reviewHeldTid)
             ? { hook: "before_review", want: reviewHeldTid, review: true, budget: newStepBudget() }
             : undefined,

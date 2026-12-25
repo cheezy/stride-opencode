@@ -24,6 +24,19 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+### Fixed
+
+- **A claim keeps its claim id when the command prints other text** (D517, a port of stride D511). The plugin read the claim command's whole output as one JSON document, so a directory listing before the curl, or a line after it, lost the claim id, the `.stride/.task-<IDENTIFIER>.json` file and the attachments with no warning, and could leave the previous task's `TASK_*` values in `.stride-env-cache`. The claim then sent no heartbeats and no step events and could expire during the work. The plugin now takes the one claim reply out of that call's own output. It never uses a response saved by an earlier call, nor an object inside a reply that lost its beginning or end, and the check that the reply's task is the one being recorded is unchanged.
+- **A claim that ends without its id says so** (D517). When there is no reply, a cut-off one, a whole one with a cut-off object after it, two that differ, or one that repeats the claim id already stored, the plugin adds one fixed line to the claim's tool result: what the claim loses and how to repair it. It quotes no reply text, token or URL and never fails the call. An older server's reply with no `claim_id`, and a refused claim, add nothing. An earlier claim's id no longer stays in `.stride-env-cache` after such a claim.
+- **A claim reply's `hook.env` block can no longer set the claim id or an unrelated variable** (D517). It is used only from the claim's own reply, when that names the task being recorded, and only for the variables the server documents (`TASK_*`, `BOARD_*`, `COLUMN_*`, `AGENT_NAME`, `HOOK_NAME`). Before, any variable except the diff base (`TASK_BASE_REF`, `TASK_BASE_REF_TRUSTED`), so `TASK_CLAIM_ID` too, reached the `## before_doing` commands, also from a refused reply or one an earlier call saved.
+- A claim whose output is only a number, `true` or a list no longer overwrites `.stride/.last-api-response.json` with it (D517).
+
+### Changed
+
+- `stride-claiming-tasks` says that the claim command prints nothing but the reply (D517).
+
 ## [1.52.0] - 2026-12-23
 
 ### Added
