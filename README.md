@@ -514,7 +514,7 @@ When skills reference tool names from other platforms, use OpenCode equivalents:
 
 ### Hooks not firing
 
-- Ask the agent to run `printenv STRIDE_HOOKS_ACTIVE`. If it prints nothing, the plugin did not load: see "Plugin not loading" above
+- Ask the agent to run `printenv STRIDE_HOOKS_ACTIVE`. If it prints nothing, the plugin did not load (see "Plugin not loading" above) or it is older than the skills (see "Checking that the hooks are running")
 - Confirm the plugin (Step 1) is installed, not just the skills (Step 2). The skills alone don't execute hooks — they instruct the agent to do so.
 - Confirm `.stride.md` exists in the project root
 - Check that each hook section has a ```` ```bash ```` code block (not just prose)
@@ -523,7 +523,8 @@ When skills reference tool names from other platforms, use OpenCode equivalents:
 
 - The plugin executes commands sequentially and stops on first failure
 - Check the error output for the specific command that failed
-- Fix the issue and retry the API call — the hooks will fire again automatically
+- `after_doing` failed: the completion was refused, so fix the issue and retry it, and the plugin runs the section again
+- Another section failed: it ran after its API call, whether or not the server accepted the call. If the server accepted it, fix the issue and run that section again by hand. If the server refused it, fix that too and send the call again
 
 ### Missing environment variables in hooks
 

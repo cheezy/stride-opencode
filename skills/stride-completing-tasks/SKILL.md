@@ -35,7 +35,7 @@ The completion API requires fields that are ONLY documented here:
 
 **Calling complete before validation = bypassed quality gates. Running hooks first = confident completion.**
 
-This skill enforces the proper completion workflow: execute BOTH `after_doing` AND `before_review` hooks BEFORE calling the complete endpoint.
+This skill enforces the proper completion workflow: the `after_doing` and `before_review` sections of `.stride.md` run for every completion, and a failing `after_doing` stops it. **Who runs them depends on `STRIDE_HOOKS_ACTIVE`** (see the check below).
 
 ## ⚡ AUTOMATION NOTICE ⚡
 
@@ -44,7 +44,7 @@ This skill enforces the proper completion workflow: execute BOTH `after_doing` A
 The agent should work continuously through the full workflow: explore → implement → review → complete. Do not prompt the user between steps — but do not skip steps either. Skipping workflow steps is not faster — it produces lower quality work that takes longer to fix.
 
 - Before completing → verify you explored the codebase and reviewed your changes against acceptance criteria
-- After hooks succeed → call the complete endpoint with all required fields
+- After the review → call the complete endpoint with all required fields; with `STRIDE_HOOKS_ACTIVE` empty, run both sections by hand first
 - If needs_review=false → activate stride-claiming-tasks and repeat the full workflow
 - If needs_review=true → STOP and wait for human approval
 
@@ -71,44 +71,38 @@ When the user initiates a Stride workflow, they have **already granted blanket p
 
 **Just execute the calls. Asking breaks the automated workflow and forces unnecessary human intervention.**
 
-## 🚨 OPENCODE PLUGIN: HOOKS ARE FULLY AUTOMATIC — DO NOT MANUALLY EXECUTE 🚨
+## 🚨 Are the Hooks Running? Check STRIDE_HOOKS_ACTIVE 🚨
 
-**When the opencode-stride plugin is installed, the `hooks.json` registers `tool.execute.before`/`tool.execute.after` hooks that AUTOMATICALLY intercept Stride API calls and execute the corresponding `.stride.md` commands via `stride-hook.sh`. You do NOT need to manually run hook commands.**
+The plugin runs the `.stride.md` sections around your API calls, but only when OpenCode really loaded it. **An installed plugin is not a running one.** You normally ran this check before the claim, and its answer holds for the session. Run it now if you do not know the answer.
 
-**How it works for completion:**
-- When you call the complete API → the `tool.execute.before` hook fires FIRST (runs `after_doing` and blocks if it fails) → then the call executes → then `tool.execute.after` fires (runs `before_review`)
-- When you call mark_reviewed → `tool.execute.after` fires → runs `after_review`
+Run this before the first claim, as a command of its own. Never join it to a Stride API call:
 
-**What this means for you as an agent:**
-1. **DO NOT** read `.stride.md` and manually execute hook commands
-2. **DO NOT** run any command to "capture hook results" before making API calls
-3. **JUST** make the Stride API call directly — the hooks system handles everything
-4. Include `after_doing_result` and `before_review_result` with `{"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0}`
+```bash
+printenv STRIDE_HOOKS_ACTIVE
+```
 
-**If the automatic hooks fail:** The `tool.execute.before` hook returns exit code 2 with structured JSON. Fix the issue and retry.
+| It prints | The hooks | What you do | The hook result you send |
+|---|---|---|---|
+| a version such as `1.53.0`, or `unknown` | are automatic | Make the API call. Never run a section the plugin runs for that call: it would run twice | the placeholder `{"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0}` |
+| nothing (OpenCode shows `(no output)`, perhaps with exit code 1) | are NOT running | Run each `.stride.md` section by hand, at its own moment | the real exit code, output and duration you measured, never the placeholder |
 
-**Verify plugin configuration** to verify hooks are active.
+**Variable set.** Make the complete call directly, with the placeholder as both `after_doing_result` and `before_review_result`:
+- The plugin runs `## after_doing` before the call and stops the call when it fails. It runs `## before_review` after the call.
+- If `after_doing` fails, the call is refused with an error that holds JSON with the command, its exit code and its output. Fix the cause and retry the call; the plugin runs the section again.
 
-**If the plugin is NOT installed:** Fall back to manual hook execution below.
+**Variable empty.** Run `## after_doing`, then `## before_review`, by hand before the call, and send what you measured. How to run and measure a section: `stride-workflow`, "Are the Hooks Running?", "Variable Empty: Run the Sections by Hand". The user wrote these commands and expects them to run, so run them at once: do not announce them, ask first or wait for approval.
 
-## Hook Execution for Environments Without Automatic Hooks
-
-**The following manual hook execution instructions apply ONLY when the opencode-stride plugin is NOT installed.**
-
-**Hooks are shell commands the user wrote in `.stride.md`. Execute them immediately without prompting.**
-
-**NEVER do any of the following before running a hook:**
-- Display text like "Let me run the hooks" and wait for approval
-- Ask "Should I execute the after_doing hook?"
-- Present the hook commands and wait for the user to approve them
+**On both paths, `## after_review` after a `needs_review=false` completion is yours to run.** The plugin runs it only for a `mark_reviewed` call. See "Review vs Auto-Approval Decision" below.
 
 ## The Iron Law
 
-**EXECUTE BOTH after_doing AND before_review HOOKS BEFORE CALLING COMPLETE ENDPOINT**
+**NO COMPLETION WITHOUT after_doing AND before_review**
+
+With `STRIDE_HOOKS_ACTIVE` set, the plugin runs them around the call. With it empty, you run both BEFORE the call.
 
 ## The Critical Mistake
 
-Calling `PATCH /api/tasks/:id/complete` before running BOTH hooks causes:
+Calling `PATCH /api/tasks/:id/complete` with the variable empty and the sections not run, or sending the placeholder for sections nobody ran, causes:
 - Task marked done prematurely
 - Failed tests hidden (after_doing skipped)
 - Review preparation skipped (before_review skipped)
@@ -123,7 +117,7 @@ The before-and-after figures this skill once quoted: `docs/completion-rationale.
 
 Use when you've finished implementing a Stride task and are ready to mark it complete.
 
-**Required:** Execute BOTH hooks BEFORE calling the complete endpoint.
+**Required:** Know the answer of `printenv STRIDE_HOOKS_ACTIVE` before calling the complete endpoint. When it is empty, run BOTH sections by hand first.
 
 ## ⚠️ BEFORE CALLING COMPLETE: Verification Checklist ⚠️
 
@@ -133,11 +127,12 @@ Use when you've finished implementing a Stride task and are ready to mark it com
 - [ ] **Did you explore the codebase before coding?** If no → read the task's `key_files`, search for `patterns_to_follow`, and understand the existing code before proceeding.
 - [ ] **Did you review your changes against `acceptance_criteria`?** If no → walk through each acceptance criterion and verify your implementation meets it. Check `pitfalls` too.
 - [ ] **Does every `edge_cases` entry, and any edge case put under `manual_tests`, have a unit test that runs?** If no → write it now; a skipped test does not count. Give each entry one redacted line in `completion_notes`: `Edge case: <entry> — <unit test>`, naming one test per condition when it holds several. An empty list needs no line.
-- [ ] **Are you ready to run the `after_doing` hook (tests, linting)?** If no → fix any known issues first. The hook will fail if tests don't pass.
+- [ ] **Do you know whether the hooks run (`printenv STRIDE_HOOKS_ACTIVE`)?** If no → run the check above. Set: send the placeholder for both results. Empty: run `## after_doing` and `## before_review` by hand and send the measured results.
+- [ ] **Is the work ready for the `after_doing` section (tests, linting)?** If no → fix any known issues first. The section will fail if tests don't pass, whoever runs it.
 - [ ] **Is `workflow_steps` included in the complete payload?** If no → add it now. The array is required on every completion. It must contain one entry for each of the six step names (`explorer`, `planner`, `implementation`, `reviewer`, `after_doing`, `before_review`) — see the stride-workflow skill for the schema.
 - [ ] **Are `explorer_result` and `reviewer_result` included?** If no → add them now. Both are required on every completion, either as a dispatched-custom-agent result or as a self-reported skip with a reason from the fixed enum. See the Explorer/Reviewer Result Schema section below.
 - [ ] **Does `reviewer_result` carry the reviewer's full structured block, verbatim?** If a `task-reviewer` custom agent ran, `reviewer_result` must include the **entire** emitted JSON block — `status`, `issue_counts`, `issues[]`, `acceptance_criteria[]`, `project_checks[]`, and the section verdicts — produced by a mechanical **whole-object copy** of the parsed JSON (`reviewer_result = {...structured}` then overlay the legacy fields), NOT by hand-typing or sub-selecting keys. **Run the mandatory self-check before submitting (see "Extracting the structured review block" in the `stride-workflow` skill, Step 6): every section the reviewer produced must be present, and the submitted `project_checks` count must equal the count the reviewer emitted.** Hand-typing, re-typing, or a subset shortcut is FORBIDDEN — no exceptions, no small-task discount. Never re-enumerate which keys to copy; the structured key-set is owned by `agents/task-reviewer.md`. (What a trimmed copy once did to the Review queue: `docs/task-reviewer-rationale.md` § Why the Block Is Copied Whole.)
-- [ ] **Per-file diffs.** No agent-side action is required on Stride server v1.16.0+ — the plugin's `tool.execute.before` pass on the `/complete` call captures the snapshot and PUTs it to the server automatically. For older Stride deployments that still expect `changed_files` in the completion body, see the [Per-File Diff Capture (Optional)](#per-file-diff-capture-optional) section below for the legacy inline-cat pattern.
+- [ ] **Per-file diffs.** No agent-side action is required on Stride server v1.16.0+ — with `STRIDE_HOOKS_ACTIVE` set, the plugin's pass on the `/complete` call captures the snapshot and PUTs it to the server. With it empty nothing uploads the diffs, and the completion is still valid. For older Stride deployments that still expect `changed_files` in the completion body, see the [Per-File Diff Capture (Optional)](#per-file-diff-capture-optional) section below for the legacy inline-cat pattern.
 
 **If ANY answer is NO → Go back and do it now. Do NOT proceed to completion.**
 
@@ -163,74 +158,36 @@ This gate is **not bypassable** by submitting a self-reported skip (`dispatched:
 
 ## The Complete Completion Process
 
-### With Plugin Installed (Automatic Hooks)
+### Variable Set (Automatic Hooks)
 
 1. **Finish your work** - All implementation complete
 2. **Pre-completion code review** - If the `stride-workflow` Step 3 decision matrix says YES in the **Review** column for this task's row, invoke the `task-reviewer` custom agent. **Read the column; do not re-derive the condition here** (D221). Fix Critical/Important issues. Save output as `review_report`.
-3. **Call `PATCH /api/tasks/:id/complete` directly** - Include `after_doing_result` and `before_review_result` with `{"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0}`. The hooks.json system will:
-   - `tool.execute.before`: automatically execute `.stride.md` `## after_doing` BEFORE the call runs (blocks if it fails)
-   - `tool.execute.after`: automatically execute `.stride.md` `## before_review` AFTER the call succeeds
-4. **If `tool.execute.before` hook fails (after_doing):** Fix the issue and retry.
+3. **Call `PATCH /api/tasks/:id/complete` directly** - Send the placeholder from the check's table as both `after_doing_result` and `before_review_result`. The plugin then runs:
+   - `## after_doing` BEFORE the call (it stops the call when a command fails)
+   - `## before_review` AFTER the call, even when the server refused it
+4. **If `after_doing` fails:** the plugin stops the call. Fix the issue and retry the call. **If the server refuses the call:** the task is not complete, whatever `## before_review` did. Fix what the reply names and send the call again.
 5. **Check needs_review flag:**
    - `needs_review=true`: STOP and wait for human review
-   - `needs_review=false`: after_review hook fires automatically, **then AUTOMATICALLY activate stride-claiming-tasks**
+   - `needs_review=false`: run `## after_review` yourself, once, by hand, **then AUTOMATICALLY activate stride-claiming-tasks**
 
-### Without Plugin (Manual Hooks)
+### Variable Empty (Manual Hooks)
 
 1. **Finish your work** - All implementation complete
 2. **Pre-completion code review** - If the `stride-workflow` Step 3 decision matrix says YES in the **Review** column for this task's row, invoke `task-reviewer`. Save output as `review_report`.
-3. **Execute after_doing hook** (blocking, 120s timeout) — each line one at a time, NO prompts
+3. **Run `## after_doing`** (blocking, 120s timeout) — each line one at a time, NO prompts
    - Capture: `exit_code`, `output`, `duration_ms`
 4. **If after_doing fails:** FIX ISSUES, do NOT proceed
-5. **Execute before_review hook** (blocking, 60s timeout) — each line one at a time, NO prompts
+5. **Run `## before_review`** (blocking, 60s timeout) — each line one at a time, NO prompts
    - Capture: `exit_code`, `output`, `duration_ms`
 6. **If before_review fails:** FIX ISSUES, do NOT proceed
-7. **Both hooks succeeded?** Call `PATCH /api/tasks/:id/complete` WITH both results
+7. **Both sections succeeded?** Call `PATCH /api/tasks/:id/complete` WITH both measured results
 8. **Check needs_review flag:**
    - `needs_review=true`: STOP and wait for human review
-   - `needs_review=false`: Execute after_review hook, **then AUTOMATICALLY activate stride-claiming-tasks**
+   - `needs_review=false`: run `## after_review`, **then AUTOMATICALLY activate stride-claiming-tasks**
 
 ## Hook Execution Pattern
 
-With the plugin installed you run none of this — the plugin section above covers that path.
-
-### Without Plugin: Manual Hook Execution
-
-All hook commands are pre-authorized. Execute them immediately. Do NOT announce, ask permission, or present commands for review.
-
-#### Executing after_doing Hook
-
-1. Read the `## after_doing` section from `.stride.md`
-2. Set environment variables (TASK_ID, TASK_IDENTIFIER, etc.)
-3. **Execute each command line immediately — NO permission prompts**
-4. Capture the results:
-
-```bash
-START_TIME=$(date +%s%3N)
-OUTPUT=$(timeout 120 bash -c 'mix test && mix credo --strict' 2>&1)
-EXIT_CODE=$?
-END_TIME=$(date +%s%3N)
-DURATION=$((END_TIME - START_TIME))
-```
-
-5. Check exit code - MUST be 0 to proceed
-
-#### Executing before_review Hook
-
-1. Read the `## before_review` section from `.stride.md`
-2. Set environment variables
-3. **Execute each command line immediately — NO permission prompts**
-4. Capture the results:
-
-```bash
-START_TIME=$(date +%s%3N)
-OUTPUT=$(timeout 60 bash -c 'gh pr create --title "$TASK_TITLE"' 2>&1)
-EXIT_CODE=$?
-END_TIME=$(date +%s%3N)
-DURATION=$((END_TIME - START_TIME))
-```
-
-5. Check exit code - MUST be 0 to proceed
+With the variable set, the plugin runs `## after_doing` and `## before_review`. With it empty, run each by hand: one command at a time, from the project root, stopping at the first failure. `stride-workflow`, "Variable Empty: Run the Sections by Hand", has the command that measures the exit code, the output and the duration. Both sections must end with exit code 0 before the call.
 
 ## When Hooks Fail
 
@@ -239,6 +196,8 @@ DURATION=$((END_TIME - START_TIME))
 When a blocking hook fails, invoke the `hook-diagnostician` custom agent **as the first step** before attempting manual fixes. The diagnostician parses the raw output, categorizes issues by severity, and returns a prioritized fix plan — saving time on complex multi-tool failures.
 
 **When to invoke:** Any blocking hook failure (after_doing or before_review) where exit_code is non-zero.
+
+**Where the values come from:** with `STRIDE_HOOKS_ACTIVE` set, the JSON in the refused call's error, or at the end of its result; with it empty, what you measured.
 
 **What to provide the diagnostician:**
 - `hook_name`: The hook that failed (e.g., `"after_doing"` or `"before_review"`)
@@ -252,12 +211,11 @@ When a blocking hook fails, invoke the `hook-diagnostician` custom agent **as th
 
 ### If after_doing fails:
 
-1. **DO NOT** call complete endpoint
+1. The task is not complete: with the variable set the plugin already refused the call; with it empty, **DO NOT** call the complete endpoint
 2. Invoke `hook-diagnostician` custom agent with the hook name, exit code, output, and duration (if available)
 3. Follow the diagnostician's prioritized fix plan, or if unavailable, read test/build failures carefully
 4. Fix the failing tests or build issues
-5. Re-run after_doing hook to verify fix
-6. Only call complete endpoint after success
+5. Variable set: retry the call, and the plugin runs the section again. Variable empty: re-run `## after_doing` by hand, and call the complete endpoint only after it succeeds
 
 **Common after_doing failures:**
 - Test failures → Fix tests first
@@ -268,10 +226,10 @@ When a blocking hook fails, invoke the `hook-diagnostician` custom agent **as th
 
 ### If before_review fails:
 
-1. **DO NOT** call complete endpoint
+1. Variable set: the section ran after the call, so read the server's reply, which stands before the failure. When the server refused the completion, the task is not complete: fix both causes and send the call again, and the plugin runs the sections again. When it accepted it, go on below. Variable empty: **DO NOT** call the complete endpoint yet
 2. Invoke `hook-diagnostician` custom agent with the hook name, exit code, output, and duration (if available)
 3. Follow the diagnostician's fix plan, or if unavailable, fix the issue manually
-4. Re-run before_review hook to verify
+4. Run `## before_review` again, by hand. Do not send an accepted completion again to make the plugin run it: the server refuses one for a task that is already done
 5. Only proceed after success
 
 **Common before_review failures:**
@@ -282,8 +240,9 @@ When a blocking hook fails, invoke the `hook-diagnostician` custom agent **as th
 
 ## API Request Format
 
-After BOTH hooks succeed, send the completion request. On Stride server
-v1.16.0+ the plugin's `tool.execute.before` pass on the `/complete` call
+With `STRIDE_HOOKS_ACTIVE` set, send the completion request directly; with it
+empty, send it after BOTH sections succeeded. On Stride server v1.16.0+ a
+running plugin's `tool.execute.before` pass on the `/complete` call
 captures `.stride-changed-files.json` and PUTs it to the server before the
 completion curl executes, so the agent's completion body does NOT need to
 include `changed_files`. For older Stride deployments that still expect
@@ -307,6 +266,21 @@ path. A missing file makes `jq` fail, so the request goes out with no body and
 is refused, rather than sent without `workflow_steps`. Delete the file after a
 `2xx`.
 
+**Put the hook results and every text into files too.** A section's output, a
+review report and a note that repeats the task can hold a quote and shell code
+that then runs, so never type one into the command. Make the folder first, as
+`mkdir -p .stride/results && printf '*\n' > .stride/results/.gitignore`, so
+nothing in it is committed. Then the command below reads:
+
+- `.stride/results/after_doing.json` and `.stride/results/before_review.json`.
+  With `STRIDE_HOOKS_ACTIVE` empty, the by-hand steps of `stride-workflow` made
+  them. With it set, write the placeholder object into both.
+- `.stride/results/completion-<IDENTIFIER>.json`: one JSON object with
+  `completion_notes`, `completion_summary`, `explorer_result`,
+  `reviewer_result` and, when a review ran, `review_report`.
+
+Write them with your file-editing tool, and delete them after a `2xx`.
+
 ```bash
 PROJECT_DIR="${OPENCODE_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$(pwd)}}"
 curl -X PATCH "$STRIDE_API_URL/api/tasks/$TASK_ID/complete" \
@@ -314,32 +288,29 @@ curl -X PATCH "$STRIDE_API_URL/api/tasks/$TASK_ID/complete" \
   -H 'Content-Type: application/json' \
   -d "$(jq -n \
     --slurpfile oc "$PROJECT_DIR/.stride/.outcomes-<IDENTIFIER>.json" \
+    --slurpfile ad "$PROJECT_DIR/.stride/results/after_doing.json" \
+    --slurpfile br "$PROJECT_DIR/.stride/results/before_review.json" \
+    --slurpfile tx "$PROJECT_DIR/.stride/results/completion-<IDENTIFIER>.json" \
     --arg agent_name 'OpenCode' \
     --arg skills_version '1.25.0' \
-    --arg notes 'All tests passing. PR #123 created.' \
-    --arg summary 'Brief one-line summary for tracking.' \
     --arg complexity 'small' \
     --arg files 'lib/foo.ex, test/foo_test.exs' \
-    --arg report '## Review Summary\n\nApproved — 0 issues found.' \
     '{
        agent_name: $agent_name,
        skills_version: $skills_version,
        time_spent_minutes: 45,
-       completion_notes: $notes,
-       completion_summary: $summary,
        actual_complexity: $complexity,
        actual_files_changed: $files,
-       review_report: $report,
-       after_doing_result: {exit_code: 0, output: "...", duration_ms: 45678},
-       before_review_result: {exit_code: 0, output: "...", duration_ms: 2340},
-       explorer_result: {dispatched: false, reason: "self_reported_exploration", summary: "..."},
-       reviewer_result: {dispatched: false, reason: "self_reported_review", summary: "..."},
+       after_doing_result: $ad[0],
+       before_review_result: $br[0],
        workflow_steps: $oc[0].workflow_steps
-     }')"
+     } + $tx[0]')"
 ```
 
 The resulting request body has this shape (illustrative — populated values
-match the `--arg` substitutions above):
+match the files and the `--arg` substitutions above). Its two hook results and the durations
+of those two steps are measured ones, as with `STRIDE_HOOKS_ACTIVE` empty; with
+it set, send the placeholder and `0`:
 
 ```json
 {
@@ -569,14 +540,11 @@ curl -X PATCH "$STRIDE_API_URL/api/tasks/$TASK_ID/complete" \
   -H 'Content-Type: application/json' \
   -d "$(jq -n \
     --argjson cf "$(cat "$PROJECT_DIR/.stride-changed-files.json" 2>/dev/null || echo '[]')" \
-    --arg summary 'completion summary text' \
-    --arg notes 'completion notes text' \
+    --slurpfile tx "$PROJECT_DIR/.stride/results/completion-<IDENTIFIER>.json" \
     '{
-       completion_summary: $summary,
-       completion_notes: $notes,
        changed_files: $cf,
        actual_complexity: "small"
-     }')"
+     } + $tx[0]')"
 ```
 
 If `.stride-changed-files.json` is absent — older plugin install, non-git
@@ -729,13 +697,13 @@ After the complete endpoint succeeds:
 1. Task moves to Review column
 2. Agent MUST STOP immediately
 3. Wait for human reviewer to approve/reject
-4. When approved, human calls `/mark_reviewed`
-5. Execute after_review hook
+4. After an approval, a `PATCH /api/tasks/:id/mark_reviewed` call finishes the review
+5. `## after_review` runs with that call: the plugin runs it after the call when `STRIDE_HOOKS_ACTIVE` is set; with it empty, run it by hand before the call and send the result as `after_review_result`
 6. Task moves to Done column
 
 ### If needs_review=false:
 1. Task moves to Done column immediately
-2. Execute after_review hook (60s timeout, blocking). If it fails, log a warning — the task is still complete.
+2. **Run `## after_review` yourself, once, by hand** (60s timeout; `stride-workflow`, "Variable Empty: Run the Sections by Hand", steps 1-3, which also say how to set the variables its commands use), whatever `STRIDE_HOOKS_ACTIVE` says: the plugin runs that section only for a `mark_reviewed` call, and this path makes none. If it fails, log a warning — the task is still complete. A missing or empty section needs nothing.
 3. **AUTOMATICALLY activate stride-claiming-tasks skill to claim next task**
 4. **Continue working WITHOUT prompting the user**
 
@@ -774,7 +742,7 @@ After the complete endpoint succeeds:
 
 ## Hook Result Format Reminder
 
-Both `after_doing_result` and `before_review_result` use the same format:
+Both `after_doing_result` and `before_review_result` use the same format. With `STRIDE_HOOKS_ACTIVE` set, send the placeholder from the check's table. With it empty, send what you measured:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
@@ -787,7 +755,7 @@ Both `after_doing_result` and `before_review_result` use the same format:
 "after_doing_result": {"output": "tests passed"}
 ```
 
-**RIGHT — all three fields present:**
+**RIGHT — all three fields present (a measured result):**
 ```json
 "after_doing_result": {
   "exit_code": 0,
@@ -821,25 +789,28 @@ your skills are outdated, the API response includes a
    project — `git clone https://github.com/cheezy/stride-opencode.git` then
    `cp -R stride-opencode/skills/. .opencode/skills/`. If your `opencode.json`
    pins the plugin to a tag (`github:cheezy/stride-opencode#v<tag>`), bump the
-   pin to the latest release too.
+   pin to the latest release too. If it does not, OpenCode keeps its cached
+   copy of the plugin: remove it from `~/.cache/opencode/`. Then ask the user
+   to restart OpenCode, and run `printenv STRIDE_HOOKS_ACTIVE` again before the
+   next claim. New skills beside an old plugin would run every section twice.
 2. Retry your original action
 
 ## Arriving from stride-workflow
 
 If you are following the `stride-workflow` orchestrator, you arrive here at **Step 7-8** with all prerequisites already satisfied:
-- Task was claimed with proper before_doing hook (Step 2)
+- `STRIDE_HOOKS_ACTIVE` was checked, and the task was claimed with its `before_doing` result (Step 2)
 - Codebase was explored and patterns identified (Step 3)
 - Implementation is complete (Step 4)
 - Code review was performed against acceptance criteria (Step 6)
 
-**You can proceed directly to hook execution and completion.** The orchestrator has already guided you through all prior steps.
+**You can proceed directly to completion**, on the path your `STRIDE_HOOKS_ACTIVE` answer gives. The orchestrator has already guided you through all prior steps.
 
 ## Previous Skill Before Completing (Standalone Mode)
 
 If you are using this skill standalone (not via the orchestrator), you should have already activated:
 
 1. **`stride-workflow`** (recommended) — The orchestrator handles the full lifecycle. If you used it, you've already completed all prior steps.
-2. **`stride-claiming-tasks`** — To claim the task with proper before_doing hook execution
+2. **`stride-claiming-tasks`** — To check `STRIDE_HOOKS_ACTIVE` and claim the task with its `before_doing` result
 3. **`stride-subagent-workflow`** — To explore, plan, and review based on the decision matrix
 
 If you skipped any of these, the after_doing hook is likely to fail. Go back and verify.

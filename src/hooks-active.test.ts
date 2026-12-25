@@ -2,12 +2,13 @@
 // (W3384). The text pins assert that a phrase occurs once in what they read, so
 // a break at the site that carries the rule turns them red.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { v1PluginInput, v1ShellEnv } from "./fixtures/v1-payloads";
 import { v2Host, v2ShellCreate } from "./fixtures/v2-events";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
+import { formatHookResultJson } from "./section-runner";
 import { StridePlugin } from "./v1";
 import { setup } from "./v2";
 
@@ -62,9 +63,9 @@ async function v2Env(readPackageJson?: () => string, env: Record<string, string 
 }
 
 /** Runs the check as a shell tool does, with exactly this environment. */
-function runCheck(env: Record<string, string | undefined>) {
+function runCheck(env: Record<string, string | undefined>, command = PRINT) {
   const defined = Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
-  const run = Bun.spawnSync(["/bin/sh", "-c", PRINT], { env: defined });
+  const run = Bun.spawnSync(["/bin/sh", "-c", command], { env: defined });
   return { printed: run.stdout.toString(), exit: run.exitCode };
 }
 
@@ -84,8 +85,10 @@ describe("the signal", () => {
     expect(runCheck(await v2Env(VERSION, { ...process.env, GONE: undefined }))).toEqual({ printed: "7.8.9\n", exit: 0 });
   });
 
-  it("without the plugin the check prints nothing and exits 1", () => {
-    expect(runCheck({ ...process.env })).toEqual({ printed: "", exit: 1 });
+  it("without the plugin the workflow's own check prints nothing and exits 1", () => {
+    const command = /^## Are the Hooks Running\?$[\s\S]*?```bash\n(.*)\n```/m.exec(read("skills", "stride-workflow", "SKILL.md"))?.[1];
+    expect(command).toBeDefined();
+    expect(runCheck({ ...process.env }, command)).toEqual({ printed: "", exit: 1 });
   });
 });
 
@@ -264,8 +267,169 @@ describe("the skills follow the signal", () => {
     }
   });
 
+  it("after_review after a needs_review=false completion is the agent's on both paths", () => {
+    const text = skill("stride-completing-tasks");
+    const process = text.slice(text.indexOf("## The Complete Completion Process"), text.indexOf("## Hook Execution Pattern"));
+    for (const path of ["### Variable Set (Automatic Hooks)", "### Variable Empty (Manual Hooks)"]) {
+      const steps = process.slice(process.indexOf(path)).split("\n### ")[0]!;
+      expect({ path, line: steps.match(/`needs_review=false`: run `## after_review`/)?.length }).toEqual({ path, line: 1 });
+    }
+    const approval = text.slice(text.indexOf("### If needs_review=false:"), text.indexOf("## Completion Request Field Reference"));
+    expect(approval).toContain("**Run `## after_review` yourself, once, by hand**");
+    expect(read("AGENTS.md")).toContain("**On both paths** you run `## after_review` yourself, once");
+  });
+
+  // The claim went through before before_doing ran, and the server refuses a second one.
+  it("no skill says to claim again after before_doing failed in the plugin", () => {
+    const offenders = skillFiles().filter(({ text }) => /retry (the )?claim\b/i.test(text));
+    expect(offenders.map(({ file }) => file)).toEqual([]);
+  });
+
+  // The plugin runs before_doing and before_review after a refused call too, so
+  // a failed section must not read as "the call went through".
+  it("no skill takes a failed section as proof that the server accepted the call", () => {
+    const offenders = skillFiles().filter(({ text }) => /(claim|call itself|completion) already (went through|succeeded)|after the (claim|call) succeeds/i.test(text));
+    expect(offenders.map(({ file }) => file)).toEqual([]);
+    expect(skill("stride-workflow")).toContain("**The server refused it** (a `422`, for example): the task is not claimed, completed or reviewed.");
+    expect(skill("stride-claiming-tasks")).toContain("When the server refused the claim, you hold nothing: do not start work on that task");
+    expect(skill("stride-completing-tasks")).toContain("When the server refused the completion, the task is not complete: fix both causes and send the call again");
+  });
+
+  it("the by-hand steps cover the sections left to the agent while the variable is set", () => {
+    const text = skill("stride-workflow");
+    expect(occurrences(text, "Whenever you run a section by hand, **on either path**, set these yourself")).toBe(1);
+    expect(occurrences(text, "by hand ([the steps](#variable-empty-run-the-sections-by-hand), variables included)")).toBe(1);
+    expect(skill("stride-completing-tasks")).toContain('"Variable Empty: Run the Sections by Hand", steps 1-3');
+  });
+
+  it("no figure is asked for that nobody measured", () => {
+    const row = skill("stride-workflow").split("\n").find((line) => line.startsWith("| `duration_ms` | integer |"));
+    expect(row).toContain("with `STRIDE_HOOKS_ACTIVE` set, send `0`");
+  });
+
+  it("an outdated plugin is replaced before the new skills claim", () => {
+    for (const name of ["stride-claiming-tasks", "stride-completing-tasks"]) {
+      const stale = skill(name).split("## Handling Stale Skills")[1]!.split("\n## ")[0]!;
+      expect(stale).toContain("remove it from `~/.cache/opencode/`");
+      expect(stale).toContain(`\`${PRINT}\``);
+    }
+  });
+
   it("AGENTS.md names the check and SECURITY.md the variable", () => {
     expect(read("AGENTS.md")).toContain(`\`${PRINT}\``);
     expect(read("SECURITY.md")).toContain(`\`${HOOKS_ACTIVE_ENV}\``);
+  });
+});
+
+// Runs the commands the skill gives, on output that would run as shell code if
+// it were ever read as part of a command.
+describe("a section run by hand", () => {
+  const HOSTILE = `it's "$(touch pwned)" \`touch pwned\`'; touch pwned; '`;
+  const byHand = () => {
+    const text = skill("stride-workflow");
+    const part = text.slice(text.indexOf("### Variable Empty: "), text.indexOf("## Step 0: "));
+    const blocks = [...part.matchAll(/ {3}```bash\n([\s\S]*?) {3}```/g)].map((m) => m[1]!.replace(/<section>/g, "after_doing"));
+    const [title, start, measure, build] = blocks as [string, string, string, string];
+    return { title, start, measure, build };
+  };
+  const sh = (script: string) => {
+    const run = Bun.spawnSync(["/bin/bash", "-c", script], { cwd: dir, env: { ...process.env, HOSTILE } });
+    return { out: run.stdout.toString(), exit: run.exitCode };
+  };
+  const measured = (command: string) => sh(byHand().measure.replace(/<one command line[^\n]*>/, () => command));
+  const built = (code: string, ms: string) => sh(byHand().build.replace("<exit code>", code).replace("<sum>", ms));
+  const result = () => JSON.parse(readFileSync(join(dir, ".stride", "results", "after_doing.json"), "utf8"));
+
+  beforeEach(() => {
+    expect(sh(byHand().start).exit).toBe(0);
+  });
+
+  it("measures the exit code of the command, and keeps its output and its errors", () => {
+    expect(measured("echo one; echo two >&2; exit 3").out).toMatch(/^exit_code=3 duration_ms=\d+\none\ntwo\n$/);
+    expect(measured("true").out).toMatch(/^exit_code=0 duration_ms=\d+\none\ntwo\n$/);
+  });
+
+  it("sends output that holds quotes and shell code as plain text", () => {
+    measured(`printf '%s\\n' "$HOSTILE"`);
+    expect(built("0", "1000").exit).toBe(0);
+    expect(result()).toEqual({ exit_code: 0, output: `${HOSTILE}\n`, duration_ms: 1000 });
+    expect(existsSync(join(dir, "pwned"))).toBe(false);
+  });
+
+  it("builds a result for a command that printed nothing", () => {
+    measured("true");
+    built("0", "0");
+    expect(result()).toEqual({ exit_code: 0, output: "", duration_ms: 0 });
+  });
+
+  it("keeps its files out of a commit, and starts each run with an empty one", () => {
+    const git = Bun.spawnSync(["git", "init", "-q", "."], { cwd: dir });
+    expect(git.exitCode).toBe(0);
+    measured("echo secret");
+    expect(sh("git status --porcelain --untracked-files=all").out).toBe("");
+    sh(byHand().start);
+    expect(measured("true").out).toMatch(/^exit_code=0 duration_ms=\d+\n$/);
+  });
+
+  it("reads the title from the reply's data, as plain text, and an absent one as empty", () => {
+    const reply = (data: object) => writeFileSync(join(dir, ".stride", "results", "task.json"), JSON.stringify({ data }));
+    reply({ title: HOSTILE });
+    expect(sh(`${byHand().title}printf '%s' "$TASK_TITLE"`).out).toBe(HOSTILE);
+    reply({});
+    expect(sh(`${byHand().title}printf '%s' "$TASK_TITLE"`).out).toBe("");
+    expect(existsSync(join(dir, "pwned"))).toBe(false);
+  });
+
+  it("turns the plugin's after_goal JSON into the body the server accepts", () => {
+    const text = skill("stride-workflow");
+    const convert = /```bash\n(jq '\{exit_code:[\s\S]*?)```/.exec(text)?.[1];
+    expect(convert).toBeDefined();
+    const body = (given: Parameters<typeof formatHookResultJson>[0]) => {
+      writeFileSync(join(dir, ".stride", "results", "plugin.json"), formatHookResultJson(given));
+      expect(sh(convert!).exit).toBe(0);
+      return JSON.parse(readFileSync(join(dir, ".stride", "results", "after_goal.json"), "utf8"));
+    };
+    const outputs = [{ command: "a", stdout: `${HOSTILE}\n`, stderr: "warned\n" }, { command: "b", stdout: "done\n", stderr: "" }];
+    expect(body({ hook: "after_goal", status: "success", commands_completed: ["a", "b"], commands_output: outputs, duration_ms: 12 } as never)).toEqual({
+      exit_code: 0,
+      output: `${HOSTILE}\nwarned\ndone\n`,
+      duration_ms: 12,
+    });
+    expect(body({ hook: "after_goal", status: "success", commands_completed: [], duration_ms: 0 } as never)).toEqual({ exit_code: 0, output: "", duration_ms: 0 });
+    expect(body({ hook: "after_goal", status: "failed", exit_code: 7, stdout: "one\n", stderr: "two\n", duration_ms: 3 } as never)).toEqual({
+      exit_code: 7,
+      output: "one\ntwo\n",
+      duration_ms: 3,
+    });
+  });
+
+  it("the completion command reads both results and every text from their files, unchanged", () => {
+    const text = skill("stride-completing-tasks");
+    const program = /-d "(\$\(jq -n \\\n[\s\S]*?\} \+ \$tx\[0\]'\))"/.exec(text)?.[1]?.replace(/<IDENTIFIER>/g, "W1");
+    expect(program).toBeDefined();
+    const save = (name: string, value: unknown) => writeFileSync(join(dir, ".stride", name), JSON.stringify(value));
+    const sent = { exit_code: 0, output: HOSTILE, duration_ms: 7 };
+    save(".outcomes-W1.json", { workflow_steps: [] });
+    save("results/after_doing.json", sent);
+    save("results/before_review.json", { ...sent, duration_ms: 8 });
+    const texts = {
+      completion_notes: HOSTILE,
+      completion_summary: HOSTILE,
+      review_report: `${HOSTILE}\n${HOSTILE}`,
+      explorer_result: { dispatched: false, summary: HOSTILE },
+      reviewer_result: { dispatched: true, acceptance_criteria: [{ criterion: HOSTILE }] },
+    };
+    save("results/completion-W1.json", texts);
+    const body = JSON.parse(sh(`PROJECT_DIR=.; printf '%s' "${program}"`).out);
+    expect(body.after_doing_result).toEqual(sent);
+    expect(body.before_review_result).toEqual({ ...sent, duration_ms: 8 });
+    expect(body).toMatchObject(texts);
+    expect(text).not.toMatch(/--arg (notes|summary|report) /);
+    expect(existsSync(join(dir, "pwned"))).toBe(false);
+  });
+
+  it("the claim and after_goal commands read their result from a file", () => {
+    expect(skill("stride-claiming-tasks")).toContain("--slurpfile r .stride/results/before_doing.json");
+    expect(skill("stride-workflow")).toContain("--data-binary @.stride/results/after_goal.json");
   });
 });

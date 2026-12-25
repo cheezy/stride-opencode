@@ -367,7 +367,8 @@ Is it a goal OR large+undecomposed OR 25+ hours?
                                 +--> NO  --> Skip (no failure)
                                                                 |
                                                                 v
-                                                        Run after_doing hook
+                                                        Go on to stride-completing-tasks
+                                                        (it says who runs after_doing)
 ```
 
 ## Red Flags - STOP
@@ -424,7 +425,8 @@ CUSTOM AGENT WORKFLOW:
 │     case is inert or run-green -- verify by running the gate once, else revert
 │     and defer. Surface post-review files; never leave a check red in the tree;
 │     else skip (no failure)
-└─ 7. Proceed to after_doing hook (stride-completing-tasks)
+└─ 7. Go on to stride-completing-tasks: `STRIDE_HOOKS_ACTIVE` decides whether the
+      plugin runs after_doing or you do
 
 CUSTOM AGENTS (defined in agents/ directory):
   task-enricher      - Enriches sparse tasks after the claim (Post-Claim phase)

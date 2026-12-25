@@ -54,9 +54,15 @@ All Stride API calls are pre-authorized. Never ask the user for permission to ca
 
 ## Hook Execution
 
-Read `.stride.md` and execute each hook command line by line without prompting. Hooks are pre-authorized by the user who authored them.
+Run `printenv STRIDE_HOOKS_ACTIVE` before the first claim, as a command of its own:
 
-The plugin recognizes five `.stride.md` hook sections: `## before_doing`, `## after_doing`, `## before_review`, `## after_review`, and `## after_goal`. The first four fire on the corresponding API lifecycle events. `## after_goal` is the fifth, added in plugin v1.10.0+ — fires automatically when the server bundles an `after_goal` entry in the response of `/complete` or `/mark_reviewed` (last-child-of-goal case). Missing `## after_goal` is a clean no-op. See `stride-workflow` SKILL.md Step 7 for the full hooks reference and Step 9 for the goal-Done transition contract.
+- **It prints a value:** the plugin runs the `.stride.md` sections around your API calls. Make the calls and do not run a section the plugin runs, or it runs twice. The placeholder `stride-workflow` names is the right hook result.
+- **It prints nothing:** the plugin is not running, even if it is installed. Run each section by hand at its own moment, one command at a time and without prompting, and send the real exit code, output and duration.
+- **On both paths** you run `## after_review` yourself, once, after a completion with `needs_review=false`: the plugin runs it only for a `mark_reviewed` call.
+
+The user who wrote the sections has authorized them. The full rules are in `stride-workflow` SKILL.md, "Are the Hooks Running?".
+
+The plugin recognizes five `.stride.md` hook sections: `## before_doing`, `## after_doing`, `## before_review`, `## after_review`, and `## after_goal`. With `STRIDE_HOOKS_ACTIVE` set, the first four run on the corresponding API lifecycle events (`## after_review` only on `mark_reviewed`). `## after_goal` is the fifth, added in plugin v1.10.0+ — it runs when the server bundles an `after_goal` entry in the response of `/complete` or `/mark_reviewed` (last-child-of-goal case). Missing `## after_goal` is a clean no-op. See `stride-workflow` SKILL.md Step 7 for the full hooks reference and Step 9 for the goal-Done transition contract.
 
 **Reviewer result (schema 1.7).** The `task-reviewer` agent emits a structured `reviewer_result` JSON block — `status`, `issue_counts`, `issues[]`, `acceptance_criteria[]`, `project_checks[]` (parsed from a project `CODE-REVIEW.md`), and the per-section `testing_strategy` / `patterns` / `pitfalls` / `security_considerations` verdicts (`security_considerations` is the fifth review_queue-scored field), plus an OPTIONAL top-level `behaviour_test_matrix` verdict (`{ status, note, rows[] }`) emitted only when the task supplied a `behaviour_test_matrix` and omitted entirely otherwise. Since schema 1.5 the `security_considerations` verdict may also carry an OPTIONAL nested `considerations[]` breakdown — one `{ consideration, status: mitigated | partial | unmitigated, evidence, note }` entry per listed consideration — populated only when the deep security review runs and absent otherwise (never required). Extract the first fenced ```json block per `stride-workflow` SKILL.md Step 6 and persist it verbatim into the completion payload (merged with the legacy summary fields) so the Stride review queue renders the full review. The schema is owned by `agents/task-reviewer.md`.
 

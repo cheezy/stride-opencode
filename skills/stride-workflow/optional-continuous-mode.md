@@ -167,7 +167,7 @@ When a completion returns `needs_review=true`, wait for the human's decision ins
 
 A board approval usually moves the task to Done on its own; an approval that leaves it in Review still needs `mark_reviewed`. Read which with one projected read, `?fields=status,parent_id`, captured to a file the same way.
 
-- **Still `in_progress`:** call `PATCH /api/tasks/<IDENTIFIER>/mark_reviewed` as Step 9 says. The plugin's `tool.execute.after` handler runs `## after_review` for that call, and detects a bundled `after_goal` entry as Step 9's last-child section describes.
+- **Still `in_progress`:** call `PATCH /api/tasks/<IDENTIFIER>/mark_reviewed` as Step 9 says. With `STRIDE_HOOKS_ACTIVE` set, the plugin runs `## after_review` for that call, and detects a bundled `after_goal` entry as Step 9's last-child section describes. With it empty, run `## after_review` by hand before the call and look for the `after_goal` entry in the reply yourself, per `SKILL.md`, "Are the Hooks Running?".
 - **Already `completed`:** do **not** call `mark_reviewed`; the server would refuse it, and no plugin hook fires for a call never made. So run the `## after_review` section of `.stride.md` yourself, once, line by line. Then call `GET /api/tasks/<IDENTIFIER>/after_goal_status`; when it reports the goal armed, run `## after_goal` and PATCH its result, per Step 9.
 
 Then return to (a).

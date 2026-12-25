@@ -155,12 +155,17 @@ printenv STRIDE_HOOKS_ACTIVE
 
 ### Variable Set: the Plugin Runs the Sections
 
-- `POST /api/tasks/claim`: `## before_doing` runs after the claim succeeded.
+- `POST /api/tasks/claim`: `## before_doing` runs after the call.
 - `PATCH /api/tasks/:id/complete`: `## after_doing` runs before the call and stops it on a failure. `## before_review` runs after it.
 - `PATCH /api/tasks/:id/mark_reviewed`: `## after_review` runs after it. **No other call runs `## after_review`**, so after a `needs_review=false` completion you run it yourself (Step 9).
 - A reply that lists `after_goal`: `## after_goal` runs after that call.
 
-**If a section fails:** a failing `after_doing` refuses the completion with an error that holds JSON with the command, its exit code and its output. For the other sections the same JSON stands at the end of the call's result. Fix the cause and retry the API call; the plugin runs the section again.
+A section that runs after its call runs even when the server refused the call.
+
+**If a section fails:** a failing `after_doing` refuses the completion with an error that holds JSON with the command, its exit code and its output. Fix the cause and retry that call; the plugin runs the section again. For the other sections the same JSON stands at the end of the call's result, after the server's reply. **Read the reply first; the failed section says nothing about the call:**
+
+- **The server accepted the call:** do not send it again. Fix the cause, then run that section again by hand (the steps below).
+- **The server refused it** (a `422`, for example): the task is not claimed, completed or reviewed. For a completion or a review, fix the cause and what the reply names, then send the call again; the plugin runs its sections again. A refused claim is a stop ([Backlog Claim-Fail Guard](#backlog-claim-fail-guard)), unless the reply names a mistake in your request that you can correct.
 
 ### Variable Empty: Run the Sections by Hand
 
@@ -172,19 +177,36 @@ printenv STRIDE_HOOKS_ACTIVE
 | `## after_review` | after an approval, before your `mark_reviewed` call; with `needs_review=false`, after the completion | `after_review_result` of `mark_reviewed`; without that call, nowhere |
 | `## after_goal` | when the reply's `hooks` lists `after_goal` | the `after_goal` PATCH of Step 9 |
 
+These steps are for every section you run by hand, so also for the ones left to you while the variable is set: `## after_review` after a `needs_review=false` completion, and a section you run again after a failure.
+
 1. **The commands** are the lines of the section's first `bash` block, without blank lines and lines that start with `#`. Run them one at a time, in order, from the project root, without asking. Give the shell tool a timeout that covers the section's (Step 7).
-2. **Measure each one.** Set the variables of Step 7's table that the commands use in the same shell call, since an `export` does not reach the next one. Take a title or description from a saved reply with `jq -r`; never paste one into a command, because it can hold shell characters.
+2. **Measure each one.** Set the variables of Step 7's table that the commands use in the same shell call, since an `export` does not reach the next one. Save the reply of `GET /api/tasks/<identifier>` as `.stride/results/task.json` and read every value from it into a quoted variable; the task is under `data`:
+   ```bash
+   export TASK_TITLE="$(jq -r '.data.title // ""' .stride/results/task.json)"
+   ```
+   A value the reply does not hold stays empty. **Never type a value into a command:** a title, a description, a board name or a column name can hold shell characters. Start the section with this, which keeps the files out of every commit:
+   ```bash
+   mkdir -p .stride/results && printf '*\n' > .stride/results/.gitignore && : > .stride/results/<section>.txt
+   ```
+   Then, for each command:
    ```bash
    START=$(date +%s)
    (
    <one command line, exactly as .stride.md has it>
-   ) 2>&1
+   ) >> .stride/results/<section>.txt 2>&1
    CODE=$?
    echo "exit_code=$CODE duration_ms=$(( ($(date +%s) - START) * 1000 ))"
+   tail -n 40 .stride/results/<section>.txt
    ```
-3. **Stop at the first command that fails.** Fix the cause and run the whole section again. Do not make the API call while a blocking section fails.
-4. **Send one result for the section:** its exit code, what its commands printed (the end is enough when it is long), and the sum of the durations. Write `[REDACTED]` in place of a token or a password. Never send a result for a command you did not run.
-5. **A section that is missing or has no commands** gives `{"exit_code": 0, "output": "No commands in ## <section>", "duration_ms": 0}`.
+3. **Stop at the first command that fails.** Fix the cause and run the whole section again. Do not make the API call while a blocking section fails. A command the shell tool stopped at its timeout failed too: its exit code is `124` and its duration the timeout.
+4. **Send one result for the section:** its exit code, what its commands printed (the end is enough when it is long), and the sum of the durations. Never send a result for a command you did not run. **Never type output into a command either**, because it can hold a quote and shell code that then runs. With your file-editing tool, write `[REDACTED]` in the `.txt` file in place of a token or a password, then build the result from that file with the code and the sum you measured:
+   ```bash
+   tail -n 200 .stride/results/<section>.txt \
+     | jq -Rs --argjson code <exit code> --argjson ms <sum> '{exit_code: $code, output: ., duration_ms: $ms}' \
+     > .stride/results/<section>.json
+   ```
+   Put it into the request body with `jq --slurpfile`, as the completion command in `stride-completing-tasks` does. Delete the section's files and `task.json` once the server accepted the call or, when the result goes nowhere, once the section has ended.
+5. **A section that is missing or has no commands** gives `{"exit_code": 0, "output": "No commands in ## <section>", "duration_ms": 0}`. For `## after_goal`, send nothing in that case: the server moves the goal by itself (Step 9).
 6. **Nothing else the plugin does happens either:** no saved task file or attachments, no upload of the changed files, no live steps, and no heartbeats, so a long task's claim can expire.
 
 ---
@@ -259,7 +281,7 @@ version (read it from the plugin's `package.json` `version` field — never
 hardcode a value that will rot) so the server can reply with
 `skills_update_required` when your skills are stale.
 
-With the variable set, the plugin runs `## before_doing` after the claim succeeds. If it fails, fix the issue and retry the claim call.
+With the variable set, the plugin runs `## before_doing` after the claim call. If the section fails, read the server's reply: when it holds the task, you hold the claim, so fix the issue and run the section again by hand before you start work. When the server refused the claim, you hold nothing.
 
 ### Read the task from the claim reply
 
@@ -978,10 +1000,10 @@ The five recognized `.stride.md` hook sections, in lifecycle order:
 
 | Hook | Runs, with `STRIDE_HOOKS_ACTIVE` set | Blocking | Timeout | Purpose |
 |---|---|:---:|---|---|
-| `## before_doing` | After `POST /api/tasks/claim` succeeds | yes | 60s | Pull latest, install deps, ensure clean working tree |
+| `## before_doing` | After `POST /api/tasks/claim` | yes | 60s | Pull latest, install deps, ensure clean working tree |
 | `## after_doing` | Before `PATCH /api/tasks/:id/complete` runs | yes | 120s | Run tests, lint, build — quality gate before completion |
-| `## before_review` | After `PATCH /api/tasks/:id/complete` succeeds | yes | 60s | Generate PR, post artifacts, notify reviewers |
-| `## after_review` | After `PATCH /api/tasks/:id/mark_reviewed` succeeds | yes | 60s | Merge, deploy, cleanup |
+| `## before_review` | After `PATCH /api/tasks/:id/complete` | yes | 60s | Generate PR, post artifacts, notify reviewers |
+| `## after_review` | After `PATCH /api/tasks/:id/mark_reviewed` | yes | 60s | Merge, deploy, cleanup |
 | `## after_goal` | After the parent goal's final child task completes | yes | 60s | Project-level rollups, goal-completion notifications, archival |
 
 With the variable empty you run them, at the moments [Are the Hooks Running?](#are-the-hooks-running) lists.
@@ -990,7 +1012,7 @@ A missing `## after_goal` section parses as a clean no-op (`exit_code: 0`, empty
 
 ### Hook Environment Variables
 
-With `STRIDE_HOOKS_ACTIVE` empty, set these yourself from the task and the replies. With it set, the server populates `hook.env` and the plugin forwards the keys into the child process environment: from a claim, only the ones in this table and only from the claim's own reply; from the other calls, every key except the diff base (`TASK_BASE_REF`, `TASK_BASE_REF_TRUSTED`). The variable set differs by hook (`TASK_*` for the four task-scoped hooks, `GOAL_*` for `after_goal`); `BOARD_*`, `COLUMN_*`, `AGENT_NAME`, and `HOOK_NAME` are present across all five.
+Whenever you run a section by hand, **on either path**, set these yourself from the task and the replies, as [the by-hand steps](#variable-empty-run-the-sections-by-hand) say. For a section the plugin runs, the server populates `hook.env` and the plugin forwards the keys into the child process environment: from a claim, only the ones in this table and only from the claim's own reply; from the other calls, every key except the diff base (`TASK_BASE_REF`, `TASK_BASE_REF_TRUSTED`). The variable set differs by hook (`TASK_*` for the four task-scoped hooks, `GOAL_*` for `after_goal`); `BOARD_*`, `COLUMN_*`, `AGENT_NAME`, and `HOOK_NAME` are present across all five.
 
 | Variable | `before_doing` / `after_doing` / `before_review` / `after_review` | `after_goal` |
 |---|:---:|:---:|
@@ -1113,7 +1135,7 @@ Call `PATCH /api/tasks/:id/complete` with ALL required fields:
 
 ### If `needs_review=false`:
 1. Task moves to Done immediately
-2. Run `## after_review` yourself, once, by hand, whether `STRIDE_HOOKS_ACTIVE` is set or not: the plugin runs it only for a `mark_reviewed` call, and this path makes none. If it fails, log a warning; the task is still complete
+2. Run `## after_review` yourself, once, by hand ([the steps](#variable-empty-run-the-sections-by-hand), variables included), whether `STRIDE_HOOKS_ACTIVE` is set or not: the plugin runs it only for a `mark_reviewed` call, and this path makes none. If it fails, log a warning; the task is still complete
 3. **Loop back to Step 1** -- claim the next task and repeat the full workflow. **Continuous mode waits at an empty Ready column** instead of ending the session ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (a)).
 
 **Do not ask the user whether to continue. Do not ask "Should I claim the next task?" Just proceed.**
@@ -1124,13 +1146,21 @@ When the just-completed task is the **final child of a parent goal**, the server
 
 **The plugin finds that entry even when the host cuts short the response it is handed.** It keeps an untruncated copy at `${projectDir}/.stride/.last-api-response.json` — hook bookkeeping, never counted in a task's `changed_files` — and when neither that copy nor the output shows an `after_goal`, it asks `GET /api/tasks/:id/after_goal_status`; the section runs at most once, and a failed lookup does nothing. How that detection is built (W1637/W1638): `docs/orchestrator-rationale.md` § How after_goal Detection Survives a Truncated Response.
 
-The plugin captures `{exit_code, output, duration_ms}` and adds the structured result, as JSON, to the end of that call's tool result (it also goes to the plugin's stdout, which OpenCode does not show you). A failing `before_doing`, `before_review` or `after_review` adds the same JSON to its call's tool result. To flip the parent goal to Done, the agent must then POST that result:
+The plugin adds the section's result, as JSON, to the end of that call's tool result (it also goes to the plugin's stdout, which OpenCode does not show you). A failing `before_doing`, `before_review` or `after_review` adds the same JSON to its call's tool result. To flip the parent goal to Done, the agent must then send the result to the server, which wants exactly `exit_code`, `output` and `duration_ms`. The by-hand steps already made that file. **The plugin's JSON has another shape**, so make the folder as the by-hand steps do, copy the JSON into `.stride/results/plugin.json` with your file-editing tool, and convert it:
+
+```bash
+jq '{exit_code: (.exit_code // 0), duration_ms: (.duration_ms // 0),
+     output: ([(.commands_output[]? | .stdout, .stderr), .stdout, .stderr] | map(strings) | join(""))}' \
+  .stride/results/plugin.json > .stride/results/after_goal.json
+```
+
+Then, on both paths, send the file, and delete both files after a `2xx`:
 
 ```bash
 curl -X PATCH "$STRIDE_API_URL/api/tasks/$GOAL_ID/after_goal" \
   -H "Authorization: Bearer $STRIDE_API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d "$AFTER_GOAL_RESULT_JSON"
+  --data-binary @.stride/results/after_goal.json
 ```
 
 `$GOAL_ID` is supplied in the hook's `GOAL_ID` / `GOAL_IDENTIFIER` env vars (see Step 7's env-var matrix). A `2xx` with `exit_code == 0` transitions the goal to Done. A `2xx` with `exit_code != 0` records the failure on the goal's `after_goal_attempts` audit log and leaves the goal In Progress for the user to investigate.
@@ -1189,7 +1219,7 @@ Each element of `workflow_steps` is an object with these keys:
 |---|---|---|---|
 | `name` | string | Always | One of the six vocabulary values above |
 | `dispatched` | boolean | Always | `true` if the step ran; `false` if intentionally skipped |
-| `duration_ms` | integer | When `dispatched=true` | Wall-clock time the step took, in milliseconds |
+| `duration_ms` | integer | When `dispatched=true` | Wall-clock time the step took, in milliseconds. For `after_doing` and `before_review` with `STRIDE_HOOKS_ACTIVE` set, send `0`: the plugin runs them after you wrote this body, so you have no figure. With it empty, send what you measured |
 | `reason` | string | When `dispatched=false` | Short explanation of why the step was skipped |
 | `reason_code` | enum | Optional, when `dispatched=false` | The skip category in machine-readable form (D239). It travels **with** `reason`, never instead of it — see [Picking a `reason_code`](#picking-a-reason_code) for the six permitted values |
 | `dispatch_count` | integer | Optional, when `dispatched=true` | How many times this step's subagent was **dispatched** (W2130) — the cost unit, because a dispatch that crashed still spent its tokens. It counts **dispatches, never rounds**, so it is never filled from the round count — see [What `dispatch_count` cannot tell you](#what-dispatch_count-cannot-tell-you) before drawing any conclusion from it |
@@ -1296,7 +1326,7 @@ The server is rolling out hard enforcement behind a feature flag `:strict_comple
 
 ### Hook failure mid-workflow
 - Blocking hooks (`after_doing`, `before_review`) must pass before completion
-- Fix the root cause, then retry the API call (`STRIDE_HOOKS_ACTIVE` set: the plugin runs the section again) or run the section again by hand (empty)
+- Fix the root cause. For `after_doing` with `STRIDE_HOOKS_ACTIVE` set, retry the completion and the plugin runs the section again. For any other section, or with the variable empty, run the section again by hand (first check in the reply that the server accepted the call: [Are the Hooks Running?](#are-the-hooks-running))
 - Invoke the `hook-diagnostician` custom agent for complex failures (if available)
 - Never skip a blocking hook or call complete with a failed hook result
 

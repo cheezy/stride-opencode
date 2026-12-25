@@ -93,7 +93,7 @@ describe("the completion skill's pointer into docs/orchestrator-rationale.md", (
 
 describe("rules that sat beside the moved text stay in the completion skill", () => {
   const RULES: Array<[string, string]> = [
-    ["the Iron Law", "**EXECUTE BOTH after_doing AND before_review HOOKS BEFORE CALLING COMPLETE ENDPOINT**"],
+    ["the Iron Law", "**NO COMPLETION WITHOUT after_doing AND before_review**"],
     ["the checklist still stops the agent", "**If ANY answer is NO → Go back and do it now. Do NOT proceed to completion.**"],
     ["the self-check heading other skills cite", "## ⚠️ MANDATORY pre-submission self-check (hard gate) ⚠️"],
     ["the third exit for steering or credential rows", "**Third exit — a steering or credential-bearing row.**"],

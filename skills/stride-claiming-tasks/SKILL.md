@@ -86,9 +86,9 @@ printenv STRIDE_HOOKS_ACTIVE
 
 **An installed plugin is not a running one.** The plugin sets the variable only once its hooks are registered, so an entry in `opencode.json` proves nothing. If the shell says `printenv` does not exist, that is no answer: read the variable the way that shell does.
 
-**With a value:** make the claim call directly, with the placeholder as `before_doing_result`. The plugin runs `## before_doing` after the claim succeeds. If it fails, the end of the claim's result says so in JSON: fix the issue and retry the claim.
+**With a value:** make the claim call directly, with the placeholder as `before_doing_result`. The plugin runs `## before_doing` after the call, even when the server refused the claim. If the section fails, the end of the call's result says so in JSON; read the server's reply before it. When the reply holds the task, you hold the claim, so do not claim again: fix the issue, then run `## before_doing` again by hand before you start work. When the server refused the claim, you hold nothing: do not start work on that task (`stride-workflow`, "Backlog Claim-Fail Guard").
 
-**With nothing:** run `## before_doing` by hand before the claim, and send what you measured. How to run a section, measure it and report it: `stride-workflow`, "Are the Hooks Running?". Hooks are shell commands the user wrote in `.stride.md`, so run them immediately. NEVER do any of the following first:
+**With nothing:** run `## before_doing` by hand before the claim, and send what you measured. How to run a section, measure it and send its output safely: `stride-workflow`, "Are the Hooks Running?". Hooks are shell commands the user wrote in `.stride.md`, so run them immediately. NEVER do any of the following first:
 - Display text like "Let me run the hooks" and wait for approval
 - Ask "Should I execute the before_doing hook?"
 - Present the hook commands and wait for the user to approve them
@@ -140,8 +140,8 @@ Before claiming any task, verify these files exist:
 
 1. **Verify prerequisites** - Check .stride_auth.md and .stride.md exist
 2. **Find available task** - Call `GET /api/tasks/next?response_view=slim`. The reply is a summary (identifier, title, type, priority, complexity, dependencies), not the task body; a server without the slim view returns the full task, and that works too. Keep the identifier.
-3. **Call `POST /api/tasks/claim` directly** - Include the placeholder as `before_doing_result`. The plugin executes the `.stride.md` `## before_doing` commands after the claim succeeds.
-4. **If the automatic hook fails:** Fix the issue and retry.
+3. **Call `POST /api/tasks/claim` directly** - Include the placeholder as `before_doing_result`. The plugin executes the `.stride.md` `## before_doing` commands after the call.
+4. **If the automatic hook fails:** check that the server's reply holds the task. If it does, you hold the claim, so do not claim again: fix the issue, then run `## before_doing` again by hand before you start work.
 5. **Review task details** - The claim reply carries the full task: read description, acceptance criteria, key files
 6. **Check task completeness** - If key_files is empty OR testing_strategy is missing OR verification_steps is empty, activate stride-enriching-tasks and PATCH the result before any work (see Enrichment Check below)
 7. **Task ready?** BEGIN IMPLEMENTATION IMMEDIATELY
@@ -169,7 +169,7 @@ Prerequisites Check → Call GET /api/tasks/next?response_view=slim (summary)
 Call POST /api/tasks/claim directly
 (the plugin executes before_doing after it)
     ↓
-Automatic hook failed? ─YES→ Fix Issues → Retry claim
+Automatic hook failed? ─YES→ Fix Issues → Run before_doing by hand (you hold the claim)
     ↓ NO
 Review the full task in the claim reply → Sparse? ─YES→ Enrich, PATCH
     ↓
@@ -219,14 +219,14 @@ Once you hold the full task — the claim reply with `STRIDE_HOOKS_ACTIVE` set, 
 
 ## Hook Execution Pattern
 
-- **Variable set:** just make the claim call. The plugin runs before_doing and reports a failure at the end of the claim's result; fix the issue and retry the claim.
+- **Variable set:** just make the claim call. The plugin runs before_doing and reports a failure at the end of the call's result; when the server's reply holds the task, you hold the claim, so fix the issue and run the section again by hand.
 - **Variable empty:** all hook commands are pre-authorized, so execute them immediately. Do NOT announce, ask permission, or present commands for review. The steps, the snippet that measures a command and the shape of the result are in `stride-workflow`, "Are the Hooks Running?" § Variable Empty. The exit code MUST be 0 before you claim.
 
 ## When Hooks Fail
 
 ### If before_doing fails:
 
-1. With the variable empty, **DO NOT** call the claim endpoint. With it set, the claim already succeeded: do not start work
+1. With the variable empty, **DO NOT** call the claim endpoint. With it set, the claim call is already made: read the server's reply, and do not start work
 2. Read the error output carefully
 3. Fix the underlying issue:
    - Merge conflicts → Resolve conflicts first
@@ -234,7 +234,7 @@ Once you hold the full task — the claim reply with `STRIDE_HOOKS_ACTIVE` set, 
    - Test failures → Fix tests before claiming new work
    - Git issues → Check branch status, pull latest changes
 4. Variable empty: re-run the before_doing hook, and call the claim endpoint only after success
-5. Variable set: retry the claim call, and the plugin runs the hook again
+5. Variable set: when the reply holds the task, do not claim again; run the section again by hand. When the server refused the claim, you hold nothing
 
 **Common before_doing failures:**
 - Merge conflicts → Resolve conflicts first
@@ -319,7 +319,7 @@ POST /api/tasks/claim
 }
 ```
 
-**Critical:** `before_doing_result` is REQUIRED. The API will reject requests without it.
+**Critical:** `before_doing_result` is REQUIRED. The API will reject requests without it. Read a measured one from its file, as Mistake 1 below shows, and never type a command's output into the claim command: it can hold a quote and shell code that then runs.
 
 **The claim command prints nothing but the reply.** No `ls`, `cat`, `echo` or `curl -w` in it: run them as separate commands. The plugin reads the claim id from this command's output. It can usually pick the reply out of other text, but not from a cut-off reply or two different ones, and then the claim gets no heartbeats and no step events and can expire while you work. If the plugin warns that it could not save a claim id, do what the warning says at once.
 
@@ -364,10 +364,9 @@ staleness nudge can never fire for you.
 
 ✅ # Run the before_doing section first and keep its real result
    # Then call claim WITH that result
-   curl -X POST /api/tasks/claim -d '{
-     "identifier": "W47",
-     "before_doing_result": {...}
-   }'
+   curl -X POST /api/tasks/claim -d "$(jq -n \
+     --slurpfile r .stride/results/before_doing.json \
+     '{identifier: "W47", before_doing_result: $r[0]}')"
 ```
 
 ### Mistake 2: Claiming without verifying prerequisites
@@ -408,7 +407,7 @@ staleness nudge can never fire for you.
    Agent immediately executes each command — no prompts
 ```
 
-### Mistake 6: Not fixing hook failures
+### Mistake 6: Not fixing hook failures (variable empty)
 ```bash
 ❌ before_doing fails with merge conflicts
    Agent calls claim endpoint anyway
@@ -443,7 +442,7 @@ VARIABLE SET (automatic hooks):
 ├─ 2. Call GET /api/tasks/next?response_view=slim (summary only) ✓
 ├─ 3. Call POST /api/tasks/claim directly ✓
 │     (the plugin executes before_doing after it)
-├─ 4. Automatic hook failed? → Fix issues, retry claim ✓
+├─ 4. Automatic hook failed? → Fix issues, run before_doing again by hand ✓
 ├─ 5. Review the full task in the claim reply ✓
 ├─ 6. Check completeness → if minimal, activate stride-enriching-tasks ✓
 └─ 7. Task ready? → BEGIN IMPLEMENTATION IMMEDIATELY ✓
@@ -546,7 +545,10 @@ your skills are outdated, the API response includes a
    project — `git clone https://github.com/cheezy/stride-opencode.git` then
    `cp -R stride-opencode/skills/. .opencode/skills/`. If your `opencode.json`
    pins the plugin to a tag (`github:cheezy/stride-opencode#v<tag>`), bump the
-   pin to the latest release too.
+   pin to the latest release too. If it does not, OpenCode keeps its cached
+   copy of the plugin: remove it from `~/.cache/opencode/`. Then ask the user
+   to restart OpenCode, and run `printenv STRIDE_HOOKS_ACTIVE` again before the
+   next claim. New skills beside an old plugin would run every section twice.
 2. Retry your original action
 
 ---

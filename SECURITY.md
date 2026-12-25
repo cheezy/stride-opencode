@@ -52,7 +52,7 @@ While its hooks are registered, the plugin sets `STRIDE_HOOKS_ACTIVE` in the env
 
 - **What it holds:** the plugin's version, or `unknown`. Never a token, a task or a path. The plugin does not send it anywhere.
 - **What it guards against:** a silent failure, where a plugin that did not load runs no hook and the agent reports that they passed. It is not a guard against a person: anyone can set the variable by hand and fool the check. An OpenCode started from a shell that already has it inherits it too, and then a plugin that fails to load goes unnoticed.
-- **When it is empty,** the skills tell the agent to run the commands of the project's `.stride.md` itself, the same ones the plugin would run, and to send their real output to the Stride server as the hook result. The plugin's placeholder never carried that output, so the skills tell the agent to write `[REDACTED]` in place of a token or a password.
+- **When it is empty,** the skills tell the agent to run the commands of the project's `.stride.md` itself, the same ones the plugin would run, and to send their real output to the Stride server as the hook result. The plugin's placeholder never carried that output, so the skills tell the agent to write `[REDACTED]` in place of a token or a password. A section's output and a task's text can be written by others, so the skills tell the agent to pass both through files and `jq`, never as text in a command.
 
 ## Other network calls
 
