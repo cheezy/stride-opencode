@@ -11,7 +11,7 @@
 // shows the session Between tasks rather than Idle.
 //
 // ONLY THE SHA-256 OF THE SESSION ID LEAVES THE MACHINE. The id is read from
-// the top-level `sessionID` of a tool hook's input and nowhere else (never the
+// the tool call's own session id and nowhere else (never the
 // tool arguments, which can carry a token); only its hash is stored, in
 // .stride/.session-key, and only that hash is sent.
 //
@@ -66,19 +66,6 @@ export function sessionIdOk(id: unknown): id is string {
 export function sessionKeyFor(id: unknown): string | null {
   if (!sessionIdOk(id)) return null;
   return createHash("sha256").update(id, "utf8").digest("hex");
-}
-
-/**
- * The session id of a tool hook's input: its top-level `sessionID` only.
- * Never `input.input` or the tool arguments, which can carry a token.
- */
-export function topLevelSessionId(input: unknown): string | null {
-  try {
-    const id = (input as { sessionID?: unknown } | null)?.sessionID;
-    return typeof id === "string" ? id : null;
-  } catch {
-    return null;
-  }
 }
 
 /** The stored key: exactly 64 lowercase hex characters, else null. */

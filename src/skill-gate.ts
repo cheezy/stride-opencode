@@ -25,9 +25,8 @@ import { join } from "node:path";
 
 /**
  * Tool names that opencode (or other compatible hosts) may use to activate
- * an agent skill. The wiring in index.ts checks `input.tool` against this
- * list before calling the gate. Add tool names here if opencode introduces
- * new skill-activation tools.
+ * an agent skill. {@link gateToolCall} lets every other tool through. Add tool
+ * names here if opencode introduces new skill-activation tools.
  */
 export const SKILL_ACTIVATION_TOOLS: ReadonlyArray<string> = [
   "skill",
@@ -189,9 +188,9 @@ export function gateSkillActivation(input: GateInput): GateDecision {
 }
 
 /**
- * Given a `tool.execute.before` input/output pair, decide whether to allow
- * the tool call. Returns "allow" for non-skill-activation tools or skills
- * that aren't in the protected list.
+ * Given a tool call's name and arguments, decide whether to allow it. Returns
+ * "allow" for non-skill-activation tools or skills that aren't in the
+ * protected list.
  *
  * Skill-name extraction tries the most common argument field names in
  * order: `name`, `skill`, `skillName`, `skill_name`.

@@ -3,8 +3,8 @@
 // and the reference is the heartbeat block of stride/hooks/stride-hook.sh.
 //
 // While a task is claimed the plugin posts one fixed-shape heartbeat to
-// POST <API URL>/api/tasks/<id>/activity at most once a minute, from the
-// tool.execute.before/after events and between the commands of a hook section.
+// POST <API URL>/api/tasks/<id>/activity at most once a minute, before
+// and after each tool call and between the commands of a hook section.
 // A 409 that says the claim is gone stops the heartbeat for that task:claim
 // pair, and for three codes leaves a notice whose FIXED text is appended to the
 // next tool result the model sees.

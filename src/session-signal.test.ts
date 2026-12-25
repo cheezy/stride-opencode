@@ -32,10 +32,10 @@ import {
   recordCompletedClaim,
   sessionIdOk,
   sessionKeyFor,
-  topLevelSessionId,
   writeSessionKey,
   type SignalActivity,
 } from "./session-signal";
+import { topLevelSessionId } from "./v1";
 
 const TOKEN = "stride_test_tok.ABC~+/=-";
 const NOW_SEC = 1_800_000_000;

@@ -31,11 +31,11 @@ import {
   completeTarget,
   cutCodePoints,
   jqString,
-  readCallId,
   readDispatchType,
   skippedEvents,
   takeStamp,
 } from "./step-events";
+import { readCallId } from "./v1";
 import { cutCommand, hookOutcomeEvent, nextHookAttempt } from "./hook-outcome";
 
 // No stale-install lookup from these instances (see index.test.ts).

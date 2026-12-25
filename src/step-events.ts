@@ -27,7 +27,7 @@
 // the server refuses a whole request holding one with 422.
 //
 // FROM A DISPATCH ONLY TWO VALUES ARE READ: the `subagent_type` argument and
-// the tool call's `callID`, each checked against a fixed charset. The prompt
+// the tool call's id, each checked against a fixed charset. The prompt
 // and description can carry task text or a token; nothing here reads them.
 // The call id names local files only and is never sent.
 //
@@ -225,31 +225,9 @@ export function readDispatchType(args: unknown): string {
   }
 }
 
-/** The tool call id from a hook's input (`callID`), or "" when absent or outside its charset. */
-export function readCallId(input: unknown): string {
-  try {
-    if (!input || typeof input !== "object") return "";
-    const v = (input as { callID?: unknown }).callID;
-    return typeof v === "string" && CALL_ID_SHAPE.test(v) ? v : "";
-  } catch {
-    return "";
-  }
-}
-
-/**
- * The arguments object of a `task` call: the before event's `output.args`, else
- * the input's `args`, else its nested `input` (hosts differ on which they fill).
- */
-export function dispatchArgs(input: unknown, output: unknown): unknown {
-  try {
-    const fromOutput = (output as { args?: unknown } | undefined)?.args;
-    if (fromOutput && typeof fromOutput === "object") return fromOutput;
-    const fromInput = (input as { args?: unknown } | undefined)?.args;
-    if (fromInput && typeof fromInput === "object") return fromInput;
-    return (input as { input?: unknown } | undefined)?.input;
-  } catch {
-    return undefined;
-  }
+/** The tool call's id, or "" when it is absent or outside its charset. It becomes part of a file name. */
+export function safeCallId(id: unknown): string {
+  return typeof id === "string" && CALL_ID_SHAPE.test(id) ? id : "";
 }
 
 /** True when .stride/ is a real directory, not a symlink. */
@@ -504,13 +482,13 @@ function stampFile(root: string, tid: string, cid: string, step: string, key: st
  * before the arguments are touched. Without a call id the key is `_`, the last
  * start wins and no sent marker is made. Never throws; never awaited.
  */
-export function agentStepPre(deps: HeartbeatDeps, args: unknown, input: unknown): Promise<unknown> | null {
+export function agentStepPre(deps: HeartbeatDeps, args: unknown, callId: string): Promise<unknown> | null {
   try {
     const ids = claimedPair(deps);
     if (!ids) return null;
     const step = agentStepName(readDispatchType(args));
     if (!step) return null;
-    const key = readCallId(input) || "_";
+    const key = safeCallId(callId) || "_";
     try {
       mkdirSync(stateDir(deps.root), { recursive: true });
       if (strideDirReal(deps.root)) writeAtomic(stampFile(deps.root, ids.tid, ids.cid, step, key), `${Math.floor(deps.now())}\n`);
@@ -578,11 +556,11 @@ function stepFromStamp(root: string, tid: string, cid: string, key: string): str
  * `finished` with no duration, so the step still shows as done. The tool's
  * output is never read. Never throws; never awaited.
  */
-export function agentStepPost(deps: HeartbeatDeps, args: unknown, input: unknown): Promise<unknown> | null {
+export function agentStepPost(deps: HeartbeatDeps, args: unknown, callId: string): Promise<unknown> | null {
   try {
     const ids = claimedPair(deps);
     if (!ids) return null;
-    const key = readCallId(input) || "_";
+    const key = safeCallId(callId) || "_";
     const type = readDispatchType(args);
     const step = type ? agentStepName(type) : stepFromStamp(deps.root, ids.tid, ids.cid, key);
     if (!step) return null;

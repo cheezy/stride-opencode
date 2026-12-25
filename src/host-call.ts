@@ -1,0 +1,71 @@
+// What a host tells the hook logic about one tool call, in this plugin's own
+// words (W3381). An adapter, ./v1 for OpenCode V1, turns the host's payloads
+// into these shapes, and ./core reads nothing else, so the logic exists once
+// for every host. Names here are deliberately not a host's names.
+import type { HookName } from "./parser";
+import type { PackageJsonReader } from "./version-check";
+
+/** A tool call that is about to run. */
+export interface HostCall {
+  /** The tool's name, or "" when the host gave none. */
+  readonly toolName: string;
+  /** The shell command, or "" when the call has none. */
+  readonly command: string;
+  /** The tool's arguments as the host sent them. Only the skill gate and the step events read them. */
+  readonly toolArgs: unknown;
+  /** The session the call itself belongs to, or "". Its hash is the session signal's key. */
+  readonly sessionId: string;
+  /** The call's id, or "". It names local files only and is never sent. */
+  readonly callId: string;
+}
+
+/** A tool call that has run. */
+export interface FinishedHostCall extends HostCall {
+  /** Null when the host gave no result at all, which is not the same as an empty text. */
+  readonly result: HostResult | null;
+  /** The session for the loop-state record when `sessionId` is "". Never used for the signal's key. */
+  readonly fallbackSessionId: string;
+}
+
+export interface HostResult {
+  /** The whole result as text. It can throw, so call it only once a hook matched. */
+  readText(): string;
+  /** The text the agent will see, or null when this result cannot carry a notice. */
+  shownText(): string | null;
+  /** Adds exactly `text` to what the agent will see. Does nothing when `shownText()` is null. */
+  append(text: string): void;
+  /** What this host writes for a command that printed nothing. */
+  readonly silentText: string;
+}
+
+/** The two session events the hook logic listens to. */
+export type HostEvent =
+  | { readonly kind: "child-session"; readonly sessionId: string }
+  | {
+      readonly kind: "session-idle";
+      readonly sessionId: string;
+      /** Starts a new turn in that session, or null when the host has no way to. */
+      readonly prompt: ((text: string) => Promise<unknown>) | null;
+    };
+
+/** One plugin instance. Everything but `projectDir` is there for the tests. */
+export interface HostOptions {
+  readonly projectDir: string;
+  /** (W1495) Tiny hook budgets and kill-grace. */
+  readonly hookTimeoutsMs?: Partial<Record<HookName, number>>;
+  readonly killGraceMs?: number;
+  /** (W2302) The stale-install notice. */
+  readonly versionCheck?: {
+    fetch?: typeof globalThis.fetch;
+    readPackageJson?: PackageJsonReader;
+    timeoutMs?: number;
+  };
+  /** (W3253) Production uses the global fetch, the real clock and process.env. */
+  readonly heartbeat?: {
+    fetch?: typeof globalThis.fetch;
+    now?: () => number;
+    timeoutMs?: number;
+    env?: Record<string, string | undefined>;
+    pluginVersion?: string | null;
+  };
+}

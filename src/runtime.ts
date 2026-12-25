@@ -1,6 +1,6 @@
-// The one place this plugin starts a process, and how capture.ts and index.ts
-// read and write their files (W3380). The loop-state record in capture.ts and
-// the other modules use node:fs directly.
+// The one place this plugin starts a process, and how capture.ts, core.ts and
+// diff-upload.ts read and write their files (W3380). The loop-state record in
+// capture.ts and the other modules use node:fs directly.
 // It uses only Node's own modules, which OpenCode's Bun and Node builds both
 // have: V1 hands a plugin Bun's `$`, V2 does not. Keep the TypeScript here
 // erasable (no enums), so Node can load the file as it is.
