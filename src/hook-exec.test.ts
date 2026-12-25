@@ -21,6 +21,20 @@ describe("HOOK_TIMEOUTS_MS", () => {
   });
 });
 
+describe("the README's time limits", () => {
+  const readme = readFileSync(join(import.meta.dir, "../README.md"), "utf8");
+
+  it.each(["before_doing", "after_doing", "before_review", "after_review"] as const)("gives %s the limit the plugin has", (hook) => {
+    const row = readme.split("\n").find((line) => line.startsWith(`| \`${hook}\` | `));
+    expect(row?.split("|").at(-2)?.trim()).toBe(`${HOOK_TIMEOUTS_MS[hook] / 1000}s`);
+  });
+
+  it("gives after_goal's too, and never says that OpenCode sets them", () => {
+    expect(readme).toContain(`\`after_goal\` ${HOOK_TIMEOUTS_MS.after_goal / 1000} seconds`);
+    expect(readme).not.toMatch(/host-controlled|no plugin-side timeout/);
+  });
+});
+
 describe("resolveHookTimeoutMs", () => {
   it("resolves the canonical budgets with no overrides", () => {
     expect(resolveHookTimeoutMs("after_doing")).toBe(120_000);
@@ -160,6 +174,14 @@ describe("executeHookCommands — timeout enforcement", () => {
     expect(result.status).toBe("failed");
     expect(result.timed_out).toBe(true);
     expect(Date.now() - before).toBeLessThan(2000);
+  });
+
+  it("a process left in the background does not use up the time of the commands after it", async () => {
+    const commands = ["sleep 30 & echo $! > bg.pid", "echo next"];
+    const result = await executeHookCommands("after_doing", commands, { cwd: dir, env, budgetMs: 4000, killGraceMs: 100 });
+    process.kill(Number(readFileSync(join(dir, "bg.pid"), "utf8")), "SIGKILL");
+    expect(result.status).toBe("success");
+    expect(result.commands_output?.map((c) => c.stdout)).toEqual(["", "next\n"]);
   });
 
   it("an ordinary failure is not marked timed out", async () => {

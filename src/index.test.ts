@@ -289,6 +289,104 @@ describe("detectHook", () => {
   });
 });
 
+describe("detectHook and a command that only mentions a Stride URL (W3385)", () => {
+  const DONE = "https://stride.dev/api/tasks/123/complete";
+  const CLAIM = "https://stride.dev/api/tasks/claim";
+  const call = `curl -X PATCH ${DONE} -d @payload.json`;
+
+  it.each([
+    `echo "then call ${DONE}"`,
+    `echo then call ${DONE} >> notes.txt`,
+    `printf '%s\\n' 'PATCH ${DONE}' | tee -a notes.txt`,
+    `grep -rn "/api/tasks/claim" src | head -5`,
+    `cd docs && rg '${DONE}' . 2>&1 | wc -l`,
+    `git log --grep=${CLAIM}; git status`,
+    `cat <<'EOF' > notes.md\nIt's $(done) with \`curl ${DONE}\`\nEOF`,
+    `cat <<EOF > a.md\ncall ${DONE}\nEOF\ncat <<-"END" > b.md\n${CLAIM}\n\tEND\nls`,
+    `cat <<A <<'B'\n${DONE}\nA\n$(x)\nB`,
+    `echo "costs \\"$5\\""  ${DONE}`,
+    `jq -r .url payload.json <<< '{"url":"${DONE}"}'`,
+  ])("runs nothing for %p", (command) => {
+    expect(detectHook("before", command)).toBeNull();
+    expect(detectHook("after", command)).toBeNull();
+  });
+
+  it.each([
+    call,
+    `cd app && ${call} | tee reply.json`,
+    `cat payload.json | curl -X PATCH ${DONE} -d @-`,
+    `echo start; ${call}`,
+    `echo start & ${call}`,
+    `echo start\n${call}`,
+    `cat <<EOF > payload.json\n{}\nEOF\n${call}`,
+    `TOKEN=x ${call}`,
+    `if true; then ${call}; fi`,
+    `bash -c "${call}"`,
+    `echo "${call}" | sh`,
+    `xh PATCH ${DONE}`,
+    `node -e 'fetch("${DONE}", {method: "PATCH"})'`,
+  ])("still runs after_doing for the call in %p", (command) => {
+    expect(detectHook("before", command)).toBe("after_doing");
+  });
+
+  // Each of these hides the call from a reader that takes the text at its word.
+  it.each([
+    ["a substitution", `echo $(${call})`],
+    ["a quoted substitution", `echo "reply: $(${call})"`],
+    ["backquotes", `echo \`${call}\``],
+    ["quoted backquotes", `echo "\`${call}\`"`],
+    ["a process substitution", `cat <(${call})`],
+    ["an output process substitution", `echo x > >(${call})`],
+    ["a subshell", `(${call})`],
+    ["zsh's file substitution", `cat =(${call})`],
+    ["a substitution in an open here-document", `cat <<EOF\n$(${call})\nEOF`],
+    ["backquotes in an open here-document", `cat <<EOF\n\`${call}\`\nEOF`],
+    ["an unclosed quote", `echo 'x ${call}`],
+    ["an unclosed here-document", `cat <<EOF\n${call}`],
+    ["a here-document that never starts", `cat <<EOF ${DONE}`],
+    ["half a quote in a comment", `echo a # don't\n${call}\necho it's`],
+    ["a here-document name in two parts", `cat <<EOF'x'\nEOF\necho '\nEOFx\n${call}\necho '`],
+    ["a here-document named with a backslash", `cat <<\\EOF\necho '\nEOF\n${call}\necho '`],
+    ["a here-document named by a variable", `cat <<$X\necho '\n$X\n${call}\necho '`],
+    ["a here-document's end over two lines", `cat <<EOF\nEO\\\nF\n${call}\ncat <<'EOF'\nEOF`],
+    ["a quoted substitution over two lines", `echo "$\\\n(${call})"`],
+    ["a substitution over two lines", `echo $\\\n(${call})`],
+    ["a here-document's substitution over two lines", `cat <<EOF\n$\\\n(${call})\nEOF`],
+    ["an ANSI-C quote", `echo $'\\''; ${call} #'`],
+    ["a default with a quote", `echo "\${X:-"'"}"; ${call}; echo \\'`],
+    ["a folder that ends in a backslash", `cd C:\\app\\; ${call}`],
+    ["bash's network files", `printf 'PATCH ${DONE}' > /dev/tcp/stride.dev/80`],
+    ["ripgrep's preprocessor", `rg --pre ./send.sh ${DONE}`],
+    ["git grep's pager", `git grep -O./send.sh ${DONE}`],
+    ["a program named by a variable", `$CLIENT ${DONE}`],
+  ])("still runs after_doing behind %s", (_name, command) => {
+    expect(detectHook("before", command)).toBe("after_doing");
+  });
+
+  it("takes no command for text on Windows, whose shells quote in other ways", () => {
+    const hidden = `echo "C:\\"; ${call}; echo "x"`;
+    expect(detectHook("before", hidden, "win32")).toBe("after_doing");
+    expect(detectHook("before", `echo ${DONE}`, "win32")).toBe("after_doing");
+    expect(detectHook("before", "echo done", "win32")).toBeNull();
+    for (const platform of ["darwin", "linux"] as const) expect(detectHook("before", `echo ${DONE}`, platform)).toBeNull();
+  });
+
+  it("knows the claim and the review in the same way", () => {
+    expect(detectHook("after", `echo ${CLAIM}`)).toBeNull();
+    expect(detectHook("after", `echo x; curl ${CLAIM}`)).toBe("before_doing");
+    expect(detectHook("after", "grep /api/tasks/4/mark_reviewed notes")).toBeNull();
+    expect(detectHook("after", "curl https://stride.dev/api/tasks/4/mark_reviewed")).toBe("after_review");
+  });
+
+  it("reads a long command quickly", () => {
+    const started = Date.now();
+    detectHook("before", `echo "${"a\\".repeat(100_000)} ${DONE}`);
+    detectHook("before", `echo ${"word ".repeat(5_000)}${DONE}`);
+    detectHook("before", `cat <<EOF\n${"it's a line\n".repeat(50_000)}${DONE}\nEOF`);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
 // --- URL -> task id extraction (D127) ---
 
 describe("taskIdFromCommand", () => {

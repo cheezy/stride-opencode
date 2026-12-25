@@ -90,6 +90,9 @@ export async function captureChangedFiles(
   const tracked = await gitStdout(cwd, [
     "diff",
     "--name-only",
+    // A rename is an old file that went and a new one that came. Paired up, git
+    // names only the new one, and the diff would not show that the old one went.
+    "--no-renames",
     "-z",
     resolvedBase,
   ]);
@@ -150,6 +153,7 @@ export async function captureChangedFiles(
   const numstat = await gitStdout(cwd, [
     "diff",
     "--numstat",
+    "--no-renames",
     "-z",
     resolvedBase,
   ]);
@@ -320,14 +324,10 @@ function splitNames(text: string): string[] {
 
 function parseBinaryPaths(numstat: string): Set<string> {
   const out = new Set<string>();
-  const tokens = numstat.split("\0");
-  for (let i = 0; i < tokens.length; i++) {
-    // "added\tdeleted\tpath", with "-" for both counts of a binary file. A
-    // rename leaves the path empty and adds two tokens, the old and new names.
-    const [added, deleted, ...path] = tokens[i].split("\t");
-    let name = path.join("\t");
-    if (path.length > 0 && name === "") name = tokens[(i += 2)] ?? "";
-    if (name && added === "-" && deleted === "-") out.add(name);
+  for (const line of numstat.split("\0")) {
+    // "added\tdeleted\tpath", with "-" for both counts of a binary file.
+    const [added, deleted, ...path] = line.split("\t");
+    if (added === "-" && deleted === "-") out.add(path.join("\t"));
   }
   return out;
 }

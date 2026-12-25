@@ -244,12 +244,13 @@ describe("a claim command that prints other text", () => {
     expect(existsSync(taskFile("W42"))).toBe(true);
   });
 
-  it("Refused claim: an error body as the last output saves none and prints no warning", async () => {
+  it("Refused claim: an error body as the last output leaves the earlier claim as it was and prints no warning", async () => {
+    const hooks = await earlierClaim();
     for (const text of ['{"error":"Task is not available"}', `${LISTING}{"errors":{"identifier":["is invalid"]}}\n422\n`]) {
-      const result = await claim(await earlierClaim(), text);
+      const result = await claim(hooks, text);
       expect(result.output).toBe(text);
-      expect(cache().TASK_CLAIM_ID).toBeUndefined();
-      expect(posts).toEqual([]);
+      expect(cache()).toMatchObject({ TASK_ID: "41", TASK_CLAIM_ID: "700" });
+      expect(posts.filter((p) => !p.url.includes("/tasks/41/activity"))).toEqual([]);
     }
   });
 
@@ -374,7 +375,7 @@ describe("a claim command that prints other text", () => {
       const refused = JSON.stringify({ error: "no", hook: { name: "before_doing", env: { ...ENV, TASK_ID: "66" } } });
       await claim(await instantiate(), refused);
       expect(shown()).toBe("|||||");
-      expect("BOARD_NAME" in cache()).toBe(false);
+      expect(existsSync(join(dir, ".stride-env-cache"))).toBe(false);
     });
 
     it("is not used when it names another task than the reply", async () => {

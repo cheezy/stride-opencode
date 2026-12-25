@@ -7,6 +7,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { access, chmod, constants, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import type { Socket } from "node:net";
 import { dirname, join } from "node:path";
 
 export interface CommandResult {
@@ -28,9 +29,11 @@ export const NOT_STARTED_EXIT_CODE = 127;
 /**
  * Resolves with a child's whole output once it has ended and its pipes have
  * closed, and rejects if it never started. The chunks are joined before they
- * are decoded, so a character split across two of them survives.
+ * are decoded, so a character split across two of them survives. When
+ * `giveUp` aborts first, it resolves with the output so far; what still holds
+ * the pipes goes on running, and its output is read and dropped.
  */
-function collect(child: ChildProcess): Promise<{ stdout: Buffer; stderr: Buffer; code: number | null }> {
+function collect(child: ChildProcess, giveUp?: AbortSignal): Promise<{ stdout: Buffer; stderr: Buffer; code: number | null }> {
   return new Promise((resolve, reject) => {
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
@@ -39,9 +42,18 @@ function collect(child: ChildProcess): Promise<{ stdout: Buffer; stderr: Buffer;
     // Stays attached for the child's whole life: an "error" event nobody
     // listens for would take the host down.
     child.on("error", reject);
-    child.on("close", (code) =>
-      resolve({ stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), code }),
-    );
+    const finish = (code: number | null) =>
+      resolve({ stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), code });
+    child.on("close", finish);
+    giveUp?.addEventListener("abort", () => {
+      finish(child.exitCode);
+      for (const pipe of [child.stdout, child.stderr]) {
+        pipe?.removeAllListeners("data");
+        // Closing it would end a process that writes to it.
+        pipe?.resume();
+        (pipe as Socket | null)?.unref?.();
+      }
+    });
   });
 }
 
@@ -76,12 +88,17 @@ function killGroup(child: ChildProcess, signal: "SIGTERM" | "SIGKILL"): void {
   }
 }
 
+/** How long the output of a command that has ended is waited for, when a process it left keeps it open. */
+export const BACKGROUND_OUTPUT_MS = 1_000;
+
 /**
  * Run one hook command, which the user wrote in .stride.md, through `sh`. Past
  * `timeoutMs` its process group gets TERM, then KILL after `killGraceMs` if
  * anything in it still holds the output open, and the result is
- * {@link TIMEOUT_EXIT_CODE} with the output so far. `env` is the whole environment, not an addition to this process's.
- * Rejects only when `sh` could not start.
+ * {@link TIMEOUT_EXIT_CODE} with the output so far. A process that `sh` leaves in the
+ * background goes on running, and one that keeps the output open is waited for
+ * only {@link BACKGROUND_OUTPUT_MS}. `env` is the whole environment, not an
+ * addition to this process's. Rejects only when `sh` could not start.
  */
 export async function runHookCommand(
   cmd: string,
@@ -96,9 +113,11 @@ export async function runHookCommand(
     detached: true,
   });
 
+  const giveUp = new AbortController();
   let timedOut = false;
   let termTimer: ReturnType<typeof setTimeout> | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
+  let outputTimer: ReturnType<typeof setTimeout> | undefined;
   if (child.pid !== undefined) {
     termTimer = setTimeout(() => {
       // sh may have ended already, at the deadline or before it with a
@@ -113,10 +132,14 @@ export async function runHookCommand(
     child.on("close", () => {
       clearTimeout(termTimer);
       clearTimeout(killTimer);
+      clearTimeout(outputTimer);
+    });
+    child.on("exit", () => {
+      if (!timedOut) outputTimer = setTimeout(() => giveUp.abort(), BACKGROUND_OUTPUT_MS);
     });
   }
 
-  const { stdout, stderr, code } = await collect(child);
+  const { stdout, stderr, code } = await collect(child, giveUp.signal);
   const decode = (bytes: Buffer) => new TextDecoder().decode(bytes);
   return {
     // Killed by a signal leaves no code; a timeout reports 124 by convention.

@@ -2,7 +2,8 @@
 // it, written down step by step: every request, the text a step threw, the tool
 // result, stdout and stderr, the prompts, and every file that changed. (W3381)
 // v1-lifecycle.json is what version 398f7ab gave, the last one before the hook
-// logic was separated from V1's payload shapes. Any difference is a change of
+// logic was separated from V1's payload shapes, but for the refused claim, which
+// since W3385 leaves the task in hand as it was. Any difference is a change of
 // behaviour.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

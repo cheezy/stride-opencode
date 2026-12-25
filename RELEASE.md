@@ -59,7 +59,17 @@ heading, and the command skips it.)
    ```bash
    bun test
    bun run typecheck
+   bun run test:host
    ```
+
+   `test:host` runs the plugin inside a real OpenCode V1 and a real OpenCode V2,
+   which `bun test` cannot do. It downloads both pinned releases (about 180 MB)
+   into a temporary folder that it removes again, needs `git`, `curl`, `tar`, `unzip`
+   and `ps`, on macOS `lsof` too, but no account, and leaves your own OpenCode and
+   its settings alone.
+   A version that does not start is a failure, not a skip. The versions and
+   their checksums are in `RELEASES` in `test/host/setup.ts`; when you move one,
+   check the files in `src/fixtures/` against that version's source too.
 
 2. Run the top-heading check above, then write the `## [X.Y.Z] - YYYY-MM-DD`
    entry in `CHANGELOG.md` covering every commit since the last tag

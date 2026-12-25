@@ -28,7 +28,11 @@
 //   and packages/schema/src/location.ts
 //
 // V2 puts a tool's arguments on `input` of both events. Check this file against
-// the source when the supported V2 version moves.
+// the source when the supported V2 version moves, and run `bun run test:host`.
+//
+// A real V2.6.7 was also asked what it sends (W3385). That added what no source
+// file above shows in one place: `info` on a tool's events, the `_tag` of an
+// error, and the envelope of a session event.
 import type { Plugin } from "@opencode/plugin";
 import type { ShellCreateBefore } from "@opencode/plugin/promise/shell";
 import type { ToolHooks } from "@opencode/plugin/promise/tool";
@@ -49,8 +53,18 @@ export const V2_IDS = {
   id: "call_v2fixture",
 };
 
+/** What both events say about the call: V2's description of the tool goes with its name. */
+function v2Ids(ids: V2Ids = {}) {
+  const all = { ...V2_IDS, ...ids };
+  const info = { name: all.tool, id: all.tool, options: { codemode: false }, description: "", execute() {} };
+  return { ...all, info };
+}
+
+/** The error of a call that failed. */
+const toolError = (message: string) => ({ _tag: "Tool.Error", message });
+
 /** The event of execute.before, for any tool's `input`. */
-export const v2BeforeInput = (input: unknown, ids: V2Ids = {}) => ({ ...V2_IDS, ...ids, input }) as unknown as V2Before;
+export const v2BeforeInput = (input: unknown, ids?: V2Ids) => ({ ...v2Ids(ids), input }) as unknown as V2Before;
 
 /** The event of execute.before for a shell command. */
 export const v2Before = (command: unknown, ids?: V2Ids) => v2BeforeInput({ command }, ids);
@@ -65,12 +79,12 @@ export const v2ShellCreate = (command: string, env: ShellCreateBefore["env"] = {
 });
 
 /** The event of execute.after for a call that completed with `result`. */
-export const v2Completed = (input: unknown, result: V2Result, ids: V2Ids = {}) =>
-  ({ ...V2_IDS, ...ids, input, status: "completed", result }) as unknown as V2Completed;
+export const v2Completed = (input: unknown, result: V2Result, ids?: V2Ids) =>
+  ({ ...v2Ids(ids), input, status: "completed", result }) as unknown as V2Completed;
 
 /** The event of execute.after for a call that failed, such as a command that could not start. */
 export const v2Failed = (command: string, message: string) =>
-  ({ ...V2_IDS, input: { command }, status: "error", error: { message } }) as unknown as V2After;
+  ({ ...v2Ids(), input: { command }, status: "error", error: toolError(message) }) as unknown as V2After;
 
 const SUBAGENT = { tool: "subagent" };
 
@@ -87,16 +101,22 @@ export function v2SubagentReturned(input: unknown, childID: string, ids: V2Ids =
 
 /** The event of execute.after for a subagent call that failed, such as one naming an agent that does not exist. */
 export const v2SubagentFailed = (input: unknown, message: string, ids: V2Ids = {}) =>
-  ({ ...V2_IDS, ...SUBAGENT, ...ids, input, status: "error", error: { message } }) as unknown as V2After;
+  ({ ...v2Ids({ ...SUBAGENT, ...ids }), input, status: "error", error: toolError(message) }) as unknown as V2After;
 
 type V2Event = Parameters<typeof v2Event>[0];
 let eventCount = 0;
-const sessionEvent = (type: string, data: object) =>
-  ({ id: `evt_${++eventCount}`, created: 1_800_000_000_000, type, data }) as unknown as V2Event;
+const sessionEvent = (type: string, data: { sessionID: string; [key: string]: unknown }, envelope: object = {}) => {
+  const id = `evt_${++eventCount}`;
+  const durable = { aggregateID: data.sessionID, seq: eventCount, version: 1 };
+  return { id, created: 1_800_000_000_000, type, durable, ...envelope, data } as unknown as V2Event;
+};
 
 /** A new session; a subagent's has a parent. */
-export const v2Created = (sessionID: string, parentID?: string) =>
-  sessionEvent("session.created", { sessionID, ...(parentID !== undefined && { parentID }), title: "secret title" });
+export const v2Created = (sessionID: string, parentID?: string) => {
+  const location = { directory: "/secret/folder" };
+  const parent = parentID !== undefined && { parentID };
+  return sessionEvent("session.created", { sessionID, location, ...parent, title: "secret title" }, { location });
+};
 
 /** A session that went idle. V2 sends no folder with it. */
 export const v2Ended = (sessionID: string, how: "succeeded" | "failed" | "interrupted" = "succeeded", reason = "user") =>

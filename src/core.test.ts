@@ -243,6 +243,70 @@ describe("the core", () => {
       expect(cache(dir)).toMatchObject({ TASK_BASE_REF: git(dir, "rev-parse", "HEAD"), TASK_BASE_REF_TRUSTED: "1" });
     });
 
+    describe("after a claim the server refused", () => {
+      const REFUSED = JSON.stringify({ error: "Task is already claimed" });
+      let dir: string;
+      let core: Core;
+      let held: Record<string, string>;
+
+      beforeEach(async () => {
+        dir = project({ before_doing: ["echo ran >> log.txt"] });
+        git(dir, "init", "-q");
+        git(dir, "commit", "-q", "--allow-empty", "-m", "one");
+        core = coreFor(dir);
+        await core.after(finished(CLAIM, claimReply(42)).call);
+        held = cache(dir);
+        git(dir, "commit", "-q", "--allow-empty", "-m", "work on 42");
+      });
+
+      const expectHeld = () => {
+        expect(held).toMatchObject({ TASK_ID: "42", TASK_BASE_REF: git(dir, "rev-parse", "HEAD~1") });
+        expect(cache(dir)).toEqual(held);
+      };
+
+      it("stays the one of the task in hand, whose name it keeps too", async () => {
+        await core.after(finished(CLAIM, REFUSED).call);
+        expectHeld();
+        expect(read(dir, "log.txt")).toBe("ran\nran\n");
+      });
+
+      it("stays when the refusal comes among other text", async () => {
+        await core.after(finished(CLAIM, `claiming\n${REFUSED}\n409\n`).call);
+        expectHeld();
+      });
+
+      it("stays after a restart of the plugin", async () => {
+        await coreFor(dir).after(finished(CLAIM, REFUSED).call);
+        expectHeld();
+      });
+
+      it("sends the work committed before it with the completion", async () => {
+        writeFileSync(join(dir, "work.txt"), "done\n");
+        git(dir, "add", "work.txt");
+        git(dir, "commit", "-q", "-m", "more work");
+        await core.after(finished(CLAIM, REFUSED).call);
+        await core.before(call(COMPLETE(42)));
+        const sent = requests.filter((r) => r.method === "PUT");
+        expect(sent[0].path).toBe("/api/tasks/42/changed_files");
+        const { data } = JSON.parse(sent[0].body).changed_files;
+        expect(JSON.parse(atob(data)).map((f: { path: string }) => f.path)).toContain("work.txt");
+      });
+
+      it("moves on with the next claim that is accepted", async () => {
+        await core.after(finished(CLAIM, REFUSED).call);
+        await core.after(finished(CLAIM, claimReply(43)).call);
+        expect(cache(dir)).toMatchObject({ TASK_ID: "43", TASK_BASE_REF: git(dir, "rev-parse", "HEAD") });
+      });
+
+      it("is not written when no task is in hand", async () => {
+        const other = project({});
+        git(other, "init", "-q");
+        git(other, "commit", "-q", "--allow-empty", "-m", "one");
+        await coreFor(other).after(finished(CLAIM, REFUSED).call);
+        expect(existsSync(join(other, ".stride-env-cache"))).toBe(false);
+      });
+    });
+
     it("is absent in a repository with no commits, never the word HEAD", async () => {
       const dir = project({});
       git(dir, "init", "-q");

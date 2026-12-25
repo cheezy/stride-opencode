@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  BACKGROUND_OUTPUT_MS,
   NOT_STARTED_EXIT_CODE,
   TIMEOUT_EXIT_CODE,
   readText,
@@ -258,6 +259,35 @@ describe("runHookCommand", () => {
   it("a command that ended in time is not timed out by a child holding its output", async () => {
     const result = await hook("sleep 0.8 & echo hi", { timeoutMs: 400 });
     expect(result).toEqual({ stdout: "hi\n", stderr: "", exitCode: 0, timedOut: false });
+  });
+
+  it("a process left in the background is not waited for past a second, and goes on running", async () => {
+    const started = Date.now();
+    const result = await hook("(sleep 2; echo late; echo done > late.txt; sleep 30) & echo $! > child.pid; echo hi; exit 3", { timeoutMs: 20_000 });
+    expect(result).toEqual({ stdout: "hi\n", stderr: "", exitCode: 3, timedOut: false });
+    expect(Date.now() - started).toBeLessThan(BACKGROUND_OUTPUT_MS + 900);
+    const child = Number(readFileSync(join(dir, "child.pid"), "utf8"));
+    try {
+      // It can still write to the output nobody reads, without being ended by it.
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(readFileSync(join(dir, "late.txt"), "utf8")).toBe("done\n");
+      expect(() => process.kill(child, 0)).not.toThrow();
+    } finally {
+      process.kill(child, "SIGKILL");
+    }
+  });
+
+  it("the output that a background process writes within that second is kept", async () => {
+    const result = await hook("(sleep 0.3; echo soon; echo oops >&2) & echo hi", { timeoutMs: 5_000 });
+    expect(result).toEqual({ stdout: "hi\nsoon\n", stderr: "oops\n", exitCode: 0, timedOut: false });
+  });
+
+  it("a process that sends its output elsewhere does not hold the command up", async () => {
+    const started = Date.now();
+    const result = await hook("sleep 30 >/dev/null 2>&1 & echo $! > child.pid; echo hi", { timeoutMs: 5_000 });
+    process.kill(Number(readFileSync(join(dir, "child.pid"), "utf8")), "SIGKILL");
+    expect(result).toMatchObject({ stdout: "hi\n", exitCode: 0 });
+    expect(Date.now() - started).toBeLessThan(BACKGROUND_OUTPUT_MS);
   });
 
   it("a command killed by a signal of its own is a failure, not a timeout", async () => {

@@ -7,6 +7,7 @@ import {
   existsSync,
   readFileSync,
   readdirSync,
+  renameSync,
   chmodSync,
   watch,
 } from "node:fs";
@@ -1713,7 +1714,57 @@ describe("capture — git and file access through runtime.ts (W3380)", () => {
     expect(files).toEqual({
       "\u00e9.bin": BIN_PLACEHOLDER,
       "new.bin": BIN_PLACEHOLDER,
+      "old.bin": BIN_PLACEHOLDER,
       text: expect.stringContaining("+two"),
+    });
+  });
+
+  describe("a renamed file", () => {
+    const LINES = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
+    const byPath = async () => Object.fromEntries((await captureChangedFiles(dir, base)).map((f) => [f.path, f.diff]));
+
+    beforeEach(async () => {
+      writeFileSync(join(dir, "old.txt"), LINES);
+      base = await commitAll("base");
+    });
+
+    const expectBoth = (files: Record<string, string>) => {
+      expect(Object.keys(files).sort()).toEqual(["new.txt", "old.txt"]);
+      expect(files["old.txt"]).toContain("deleted file mode");
+      expect(files["old.txt"].match(/^-line/gm)).toHaveLength(20);
+      expect(files["new.txt"]).toContain("new file mode");
+    };
+
+    it("is the old file removed and the new one added, once committed", async () => {
+      await $`git mv old.txt new.txt`.cwd(dir).quiet();
+      await commitAll("rename");
+      const files = await byPath();
+      expectBoth(files);
+      expect(files["new.txt"].match(/^\+line/gm)).toHaveLength(20);
+    });
+
+    it("is both while only staged", async () => {
+      await $`git mv old.txt new.txt`.cwd(dir).quiet();
+      expectBoth(await byPath());
+    });
+
+    it("is both when git was not told of the move", async () => {
+      renameSync(join(dir, "old.txt"), join(dir, "new.txt"));
+      expectBoth(await byPath());
+    });
+
+    it("is both when it was edited as well", async () => {
+      await $`git mv old.txt new.txt`.cwd(dir).quiet();
+      writeFileSync(join(dir, "new.txt"), `${LINES}one more\n`);
+      const files = await byPath();
+      expectBoth(files);
+      expect(files["new.txt"]).toContain("+one more");
+    });
+
+    it("is both when the user's git also looks for copies", async () => {
+      await $`git config diff.renames copies`.cwd(dir).quiet();
+      await $`git mv old.txt new.txt`.cwd(dir).quiet();
+      expectBoth(await byPath());
     });
   });
 

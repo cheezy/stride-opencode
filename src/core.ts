@@ -178,6 +178,8 @@ interface ReplyRecord {
   hookEnv: EnvCache;
   /** (W2530) The claimed task whose attachments this call downloads. */
   claimed: Record<string, unknown> | null;
+  /** The server refused the claim, so the task in hand stays the current one. */
+  claimRefused: boolean;
   /** The task a completion left held for review, or "". */
   reviewHeldTid: string;
 }
@@ -215,10 +217,14 @@ async function recordReply(
     // completion survives into the next task window.
     await clearLoopState(ctx.projectDir);
     resetAdvisory();
+    // A refused claim gave no task, so the one in hand keeps its id and its base.
+    if (claim.kind === "refused") {
+      return { responseText, hookEnv: {}, claimed: null, claimRefused: true, reviewHeldTid: "" };
+    }
     const { env, claimed } = call.result
       ? await recordClaim(ctx, claim, responseText, call.result)
       : { env: {}, claimed: null };
-    return { responseText, hookEnv: env, claimed, reviewHeldTid: "" };
+    return { responseText, hookEnv: env, claimed, claimRefused: false, reviewHeldTid: "" };
   }
 
   const hookEnv = extractHookEnvFromResponse(responseText, hookName);
@@ -231,7 +237,7 @@ async function recordReply(
     await selfHealChangedFilesUpload(ctx, call.command, hookEnv);
     reviewHeldTid = await recordCompletion(ctx, call, ownText, responseText);
   }
-  return { responseText, hookEnv, claimed: null, reviewHeldTid };
+  return { responseText, hookEnv, claimed: null, claimRefused: false, reviewHeldTid };
 }
 
 /** The hook after a claim, a completion or a review. */
@@ -272,8 +278,10 @@ async function runAfterCall(
     // section ran its `git pull` — so the base is the post-pull branch point.
     // Runs even when the section failed (the claim already succeeded and a
     // partially-run section still leaves HEAD more accurate than the pre-pull
-    // value), and when there is no .stride.md at all.
-    await finalizeBeforeDoing(ctx);
+    // value), and when there is no .stride.md at all. Not after a refused
+    // claim: a new base would leave the work that the task in hand has
+    // already committed out of its diff.
+    if (!reply.claimRefused) await finalizeBeforeDoing(ctx);
     await downloadClaimedAttachments(ctx, reply.claimed);
     return;
   }
