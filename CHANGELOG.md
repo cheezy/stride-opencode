@@ -37,6 +37,10 @@ The audit also found **zero** GitHub releases without a matching tag, so the rec
 - **A timed-out hook command ends even when one of its child processes ignores TERM** (W3380). When TERM ended the shell but not the child, the plugin dropped the KILL that follows and waited until the child ended by itself.
 - **The captured diffs no longer lose files with unusual names** (W3380). A changed file with an accent, a tab or a quote in its name was sent as a quoted name that does not exist, with an empty diff. A name with a space at either end was sent without the space, also with an empty diff. A new file whose name starts with `-` had an empty diff, because git read the name as an option, and one named `--output=<file>` could have made git empty that file. A tracked file such as `[id].tsx` also got the diffs of other files its name matches as a pattern, and a renamed binary file got git's text instead of the placeholder.
 - Three git settings of the user no longer change the captured diffs (W3380): `color.ui=always` put colour codes in them, `diff.external` emptied them, and a `textconv` filter replaced the text.
+- **Two Stride calls that finish at the same time no longer read each other's reply.** Both went through `.stride/.last-api-response.json`, so one call's section could get the other's environment. A complete reply is now used as it came; the file stands in only for a cut-off or empty one.
+- A tool result that cannot be turned into text no longer makes the plugin's hook fail. The section runs, and no claim or completion is recorded from it.
+- A claim in a repository with no commits no longer saves the word `HEAD` as `TASK_BASE_REF`. It saves none.
+- A version or stop notice on an empty result no longer starts with a blank line.
 
 ### Changed
 

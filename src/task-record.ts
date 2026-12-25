@@ -26,7 +26,8 @@ import { removeTaskFile, writeTaskFile } from "./task-file";
 
 // Capture git HEAD as TASK_BASE_REF so finalize_after_doing has an anchor.
 async function captureBaseRef(ctx: HookContext): Promise<string | undefined> {
-  const { stdout } = await runGit(ctx.projectDir, ["rev-parse", "HEAD"]);
+  // --verify: without it a repository with no commits answers the word HEAD.
+  const { stdout } = await runGit(ctx.projectDir, ["rev-parse", "--verify", "HEAD"]);
   return stdout.trim() || undefined;
 }
 
@@ -38,7 +39,7 @@ async function captureBaseRef(ctx: HookContext): Promise<string | undefined> {
 // partially-run section still leaves HEAD more accurate than the pre-pull
 // value. Stamps TASK_BASE_REF_TRUSTED so resolveSnapshotBase's branch-point
 // rule does not second-guess a base this capture wrote (the task branch point
-// by construction). Skips silently when HEAD is unresolvable (not a git repo)
+// by construction). Skips silently when HEAD is unresolvable (no git repo or commit)
 // — the claim block already left the cache with no inherited base.
 export async function finalizeBeforeDoing(ctx: HookContext): Promise<void> {
   const baseRef = await captureBaseRef(ctx);

@@ -7,7 +7,7 @@ import type { FinishedHostCall, HostOptions, HostResult } from "./host-call";
 import { callsStrideApi } from "./stride-command";
 import { checkPluginCurrent, versionCheckEnabled } from "./version-check";
 
-/** Adds a paragraph about a Stride call to its own result. */
+/** Adds a paragraph to a result, set off by a blank line from what is there. */
 export function tellAgent(result: HostResult | null, text: string): void {
   const shown = result?.shownText() ?? null;
   if (shown === null) return;
@@ -33,7 +33,7 @@ export function deliverStopNotice(ctx: HookContext, call: FinishedHostCall): voi
     const result = carrier(call);
     if (!result) return;
     const text = takeStopNotice(ctx.projectDir);
-    if (text !== null) result.append(`\n\n${text}`);
+    if (text !== null) tellAgent(result, text);
   } catch {
     // never fatal to the tool call
   }
@@ -87,7 +87,7 @@ export function startVersionNotice(
       // Not a usable carrier: wait for the next tool result, flag unspent.
       const result = carrier(call);
       if (!result) return;
-      result.append(`\n\n${notice}`);
+      tellAgent(result, notice);
       done = true;
     } catch {
       // Advisory only: a failure here must never touch the tool call.

@@ -2,7 +2,8 @@
 // a whole V1 run compared with the one recorded before the two were separated
 // (W3381).
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCore, type Core } from "./core";
@@ -11,6 +12,7 @@ import { runLifecycle, type Server } from "./fixtures/v1-lifecycle";
 import { V1_IDS, v1After, v1AfterArgs, v1Before, v1BeforeArgs, v1PluginInput } from "./fixtures/v1-payloads";
 import type { FinishedHostCall, HostCall, HostOptions, HostResult } from "./host-call";
 import { StridePlugin } from "./index";
+import { tellAgent } from "./notices";
 import { v1Call, v1Event, v1FinishedCall, v1Result } from "./v1";
 
 const API = "https://stride.test";
@@ -198,17 +200,57 @@ describe("the core", () => {
   });
 
   it("core after: a result is not read unless a hook matched", async () => {
-    const result: HostResult = {
-      readText: () => {
-        throw new Error("read");
-      },
-      shownText: () => null,
-      append: () => {},
-      silentText: "",
-    };
+    let reads = 0;
+    const result: HostResult = { readText: () => ((reads += 1), ""), shownText: () => null, append: () => {}, silentText: "" };
     const core = coreFor(project({}));
     await core.after(finished("ls", "", { result }).call);
-    await expect(core.after(finished(CLAIM, "", { result }).call)).rejects.toThrow("read");
+    expect(reads).toBe(0);
+    await core.after(finished(CLAIM, "", { result }).call);
+    expect(reads).toBe(1);
+  });
+
+  describe("core after: a result that cannot be turned into text", () => {
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const unreadable = () => v1Result({ output: null, result: circular });
+
+    it("still runs the claim's before_doing section and keeps the cached task", async () => {
+      const dir = project({ before_doing: ["echo ran >> log.txt"] });
+      const core = coreFor(dir);
+      await core.after(finished(CLAIM, claimReply(42)).call);
+      await core.after(finished(CLAIM, "", { result: unreadable() }).call);
+      expect(read(dir, "log.txt")).toBe("ran\nran\n");
+      expect(cache(dir).TASK_ID).toBe("42");
+    });
+
+    it("still runs a completion's before_review section and records no completion", async () => {
+      const dir = project({ before_review: ["echo ran >> log.txt"] });
+      await coreFor(dir).after(finished(COMPLETE(42), "", { result: unreadable() }).call);
+      expect(read(dir, "log.txt")).toBe("ran\n");
+      expect(existsSync(join(dir, ".stride/.loop-state.json"))).toBe(false);
+    });
+  });
+
+  describe("core after: the base ref a claim saves", () => {
+    const git = (dir: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", ...args], { cwd: dir, encoding: "utf8" }).trim();
+
+    it("is the commit HEAD names", async () => {
+      const dir = project({});
+      git(dir, "init", "-q");
+      git(dir, "commit", "-q", "--allow-empty", "-m", "one");
+      await coreFor(dir).after(finished(CLAIM, claimReply(42)).call);
+      expect(cache(dir)).toMatchObject({ TASK_BASE_REF: git(dir, "rev-parse", "HEAD"), TASK_BASE_REF_TRUSTED: "1" });
+    });
+
+    it("is absent in a repository with no commits, never the word HEAD", async () => {
+      const dir = project({});
+      git(dir, "init", "-q");
+      await coreFor(dir).after(finished(CLAIM, claimReply(42)).call);
+      expect(cache(dir).TASK_ID).toBe("42");
+      expect(cache(dir)).not.toHaveProperty("TASK_BASE_REF");
+      expect(cache(dir)).not.toHaveProperty("TASK_BASE_REF_TRUSTED");
+    });
   });
 
   it("core after: the loop state names the call's session, then the fallback, then unknown", async () => {
@@ -276,6 +318,25 @@ describe("the core", () => {
       expect(told.filter((t) => t.includes('"exit_code":4'))).toHaveLength(1);
     });
 
+    it("many finished completions at once: each section gets its own reply's env", async () => {
+      const dir = project({ before_review: ['echo "$REPLY_OF" >> log.txt'] });
+      const core = coreFor(dir);
+      const ids = Array.from({ length: 12 }, (_, i) => 40 + i);
+      const reply = (id: number) => doneReply(id, false, { name: "before_review", env: { REPLY_OF: String(id) } });
+      await Promise.all(ids.map((id) => core.after(finished(COMPLETE(id), reply(id)).call)));
+      expect(read(dir, "log.txt").trim().split("\n").sort()).toEqual(ids.map(String));
+    });
+
+    it("a cut-off reply still falls back to the saved response", async () => {
+      const dir = project({ before_review: ['echo "$REPLY_OF" >> log.txt'] });
+      const core = coreFor(dir);
+      const reply = doneReply(42, false, { name: "before_review", env: { REPLY_OF: "saved" } });
+      mkdirSync(join(dir, ".stride"), { recursive: true });
+      writeFileSync(join(dir, ".stride/.last-api-response.json"), reply);
+      await core.after(finished(COMPLETE(42), reply.slice(0, 40)).call);
+      expect(read(dir, "log.txt")).toBe("saved\n");
+    });
+
     it("two instances at once: each section gets its own task", async () => {
       const sections = { before_doing: ['echo "$TASK_IDENTIFIER" >> log.txt', "sleep 0.05", 'echo "$TASK_IDENTIFIER" >> log.txt'] };
       const [one, two] = [project(sections), project(sections)];
@@ -315,6 +376,26 @@ describe("the core", () => {
     await idle("session-1", prompt);
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain("W77");
+  });
+});
+
+describe("a paragraph added to a result", () => {
+  const added = (text: string) => {
+    const one = finished("ls", text);
+    tellAgent(one.call.result, "notice");
+    return one.shown();
+  };
+  it("is set off by a blank line from text that is there", () => expect(added("output")).toBe("output\n\nnotice"));
+  it("starts at once in an empty result", () => expect(added("")).toBe("notice"));
+  it("goes nowhere without a result", () => expect(() => tellAgent(null, "notice")).not.toThrow());
+
+  it("carries the update notice without a blank line into an empty result", async () => {
+    process.env.STRIDE_OPENCODE_VERSION_CHECK = "1";
+    const core = createCore({ ...options(project({})), versionCheck: { fetch: recordFetch } });
+    await settle();
+    const quiet = finished("true", "");
+    await core.after(quiet.call);
+    expect(quiet.shown().startsWith(NOTICE)).toBe(true);
   });
 });
 

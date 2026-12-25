@@ -116,48 +116,34 @@ async function runAfterDoing(ctx: HookContext, command: string): Promise<string 
 }
 
 /**
- * (W1637) Best-effort capture of the current call's reply to
- * the canonical file (`${projectDir}/.stride/.last-api-response.json`), the
- * read side of stride D118/W1609 ported to opencode. Writes ONLY when
- * the text is complete valid JSON — a truncated or empty
- * output parses as invalid and is skipped, so it never overwrites a good
- * prior-call file, while a valid current output DOES overwrite a stale one
- * (mirrors the bash hook's `capture_canonical_response`). Never throws.
+ * (W1637) The single JSON-text view of the response. A complete reply is
+ * `ownText` itself, and is also saved to the canonical file
+ * (`.stride/.last-api-response.json`) over a stale one, the bash hook's
+ * `capture_canonical_response`. A cut-off or empty one leaves that file alone
+ * and is replaced by it: the agent's API curl tees the full response there, so
+ * it still carries the whole payload when the host truncates what the plugin
+ * gets. The file is never read back for a complete reply, because another call
+ * finishing at the same time may have replaced it. Never throws.
  */
-async function captureCanonicalResponse(projectDir: string, text: string): Promise<void> {
-  if (!text) return;
+async function responseView(projectDir: string, ownText: string): Promise<string> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(ownText);
   } catch {
-    // Incomplete/invalid JSON (e.g. a harness-truncated response) — leave any
-    // prior valid capture in place rather than clobbering it with garbage.
-    return;
+    const fromFile = await readCanonicalResponse(projectDir);
+    return fromFile == null ? ownText : JSON.stringify(fromFile);
   }
   await writeCanonicalResponse(projectDir, parsed);
+  return ownText;
 }
 
-/**
- * (W1637) Resolve the single JSON-text view of the response, preferring the
- * canonical file over the harness-truncatable `ownText`. The agent's API curl
- * tees the FULL response to the canonical file, so when the host hands the
- * plugin a truncated text, the file still carries the complete payload
- * (including any `after_goal` entry and its GOAL_* env). Falls back to
- * `ownText` when the file is absent, unreadable, or invalid —
- * so detection and env extraction keep working exactly as before when no file
- * is present. Call AFTER {@link captureCanonicalResponse} so a valid current
- * output has already refreshed the file.
- */
-async function preferCanonicalResponseText(projectDir: string, ownText: string): Promise<string> {
-  const fromFile = await readCanonicalResponse(projectDir);
-  if (fromFile != null) {
-    try {
-      return JSON.stringify(fromFile);
-    } catch {
-      // A value that cannot be re-serialized — fall back to the tool output.
-    }
+/** The result as text, or "" when there is none or the host's cannot be turned into text. */
+function readResult(call: FinishedHostCall): string {
+  try {
+    return call.result?.readText() ?? "";
+  } catch {
+    return "";
   }
-  return ownText;
 }
 
 /** Says on stderr, and in the call's own result, that its section failed. */
@@ -182,7 +168,7 @@ function reportFailedSection(call: FinishedHostCall, total: number, result: Hook
 
 /** What the call's own reply leaves for the section that runs after it. */
 interface ReplyRecord {
-  /** One JSON-text view of the response: see {@link preferCanonicalResponseText}. */
+  /** One JSON-text view of the response: see {@link responseView}. */
   responseText: string;
   /** The server's env for this hook. */
   hookEnv: EnvCache;
@@ -204,22 +190,17 @@ async function recordReply(
   // found in THIS call's own output. With no reply there, the TASK_*
   // identity still falls back to the saved response through responseText.
   // Every other command's output is read as before.
-  const resultText = call.result?.readText() ?? "";
+  const resultText = readResult(call);
   const claim =
     hookName === "before_doing"
       ? readClaimOutput(resultText, readCacheIds(ctx.projectDir)?.cid ?? "")
       : null;
   const ownText = claim ? claim.text : resultText;
 
-  // (W1637) Persist the current response to the canonical file when it is
-  // complete valid JSON — a valid current output overwrites a stale
-  // prior-call file; a truncated one leaves the good file intact.
-  await captureCanonicalResponse(ctx.projectDir, ownText);
-
   // (W1497/W1637) One JSON-text view of the response for every consumer
   // below — the claim-time derivation, the per-hook server env extraction,
   // and the after_goal detection + env.
-  const responseText = await preferCanonicalResponseText(ctx.projectDir, ownText);
+  const responseText = await responseView(ctx.projectDir, ownText);
 
   if (claim) {
     // (W2150) A claim opens a new task window, so the previous completion's
