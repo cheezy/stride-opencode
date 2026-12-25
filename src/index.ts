@@ -1,7 +1,8 @@
 // The plugin and the helpers the tests import. ./plugin is the entry
 // package.json names; the default export stays here too for an opencode.json
 // that names src/index.ts by path.
-export { StridePlugin, default } from "./v1";
+export { default } from "./plugin";
+export { StridePlugin } from "./v1";
 export {
   coerceOutputText,
   extractCommand,

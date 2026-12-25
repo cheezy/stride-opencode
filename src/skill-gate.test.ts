@@ -295,23 +295,48 @@ describe("gateToolCall (wiring)", () => {
     }
   });
 
-  it("falls back through arg field names (name → skill → skillName → skill_name)", () => {
-    for (const field of ["name", "skill", "skillName", "skill_name"]) {
-      const args = { [field]: "stride-claiming-tasks" };
-      const result = gateToolCall("skill", args, projectDir, {}, NOW);
-      expect(result).not.toBe("allow");
+  const FIELDS = ["name", "skill", "skillName", "skill_name", "id"]; // `name` on V1, `id` on V2
+
+  it("reads the skill from each field that can name it", () => {
+    for (const field of FIELDS) {
+      const refused = gateToolCall("skill", { [field]: "stride-claiming-tasks" }, projectDir, {}, NOW);
+      expect([field, refused]).toMatchObject([field, { reason: expect.stringContaining("'stride-claiming-tasks'") }]);
+      for (const allowed of ["stride-workflow", "frontend-design"]) {
+        expect([field, gateToolCall("skill", { [field]: allowed }, projectDir, {}, NOW)]).toEqual([field, "allow"]);
+      }
     }
   });
 
-  it("allows when args don't include any recognized skill-name field", () => {
-    const result = gateToolCall(
-      "skill",
-      { unrelated: "value" },
-      projectDir,
-      {},
-      NOW,
-    );
-    expect(result).toBe("allow");
+  it("refuses a sub-skill in one field whatever another field names", () => {
+    for (const hidden of FIELDS) {
+      for (const shown of FIELDS.filter((field) => field !== hidden)) {
+        const args = { [shown]: "stride-workflow", [hidden]: "stride-claiming-tasks" };
+        expect([shown, hidden, gateToolCall("skill", args, projectDir, {}, NOW)]).not.toContain("allow");
+      }
+    }
+  });
+
+  it("refuses a skill call that names no skill it can read", () => {
+    const unreadable = [undefined, null, 7, "stride-claiming-tasks", [], {}, { unrelated: "value" }];
+    for (const args of [...unreadable, { id: 7 }, { id: "" }, { name: " " }, { name: ["stride-claiming-tasks"] }]) {
+      const result = gateToolCall("skill", args, projectDir, {}, NOW);
+      expect(result).toMatchObject({ decision: "block", reason: expect.stringContaining("could not read which skill") });
+      expect(gateToolCall("skill", args, projectDir, { STRIDE_ALLOW_DIRECT: "1" }, NOW)).toBe("allow");
+    }
+  });
+
+  it("refuses an unreadable skill call with a fresh marker too, and never quotes the arguments", () => {
+    writeMarker(FRESH);
+    const result = gateToolCall("skill", { unrelated: "secret words" }, projectDir, {}, NOW);
+    expect(result).toMatchObject({ decision: "block" });
+    expect(JSON.stringify(result)).not.toContain("secret words");
+    expect(gateToolCall("skill", { id: "stride-claiming-tasks" }, projectDir, {}, NOW)).toBe("allow");
+  });
+
+  it("does not look at the id of any other tool's call", () => {
+    for (const args of [{ id: "stride-claiming-tasks" }, {}, undefined]) {
+      expect(gateToolCall("shell", args, projectDir, {}, NOW)).toBe("allow");
+    }
   });
 });
 

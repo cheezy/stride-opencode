@@ -252,9 +252,3 @@ export const StridePlugin: Plugin = async (input) => {
     "tool.execute.after": async (input, output) => core.after(v1FinishedCall(input, output)),
   };
 };
-
-// OpenCode takes only this object from the module it loads, ./plugin. With a
-// bare function as the default it calls every export as a plugin, and refuses
-// to load a module that exports anything else, which ./index does. A plugin
-// loaded from a path must name its id.
-export default { id: "stride", server: StridePlugin };

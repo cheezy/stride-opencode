@@ -10,13 +10,14 @@
  *
  * Allow-pass conditions:
  *   - STRIDE_ALLOW_DIRECT=1 set in the environment
- *   - skill name is empty / missing
  *   - skill is stride-workflow itself (the orchestrator)
  *   - skill is not in the protected sub-skill list (non-Stride or unrelated)
  *   - marker exists, is parseable, and started_at is within 4h of now
  *
  * Block conditions return {decision:"block", reason:string}
  *   - skill is in the protected list AND marker is missing/stale/unparseable
+ *   - a skill tool's call names no skill that can be read (W3382), so a host
+ *     that moves the name to a new field cannot let every sub-skill through
  */
 
 import { readFileSync } from "node:fs";
@@ -48,6 +49,14 @@ export const PROTECTED_SUB_SKILLS: ReadonlyArray<string> = [
   "stride-enriching-tasks",
   "stride-subagent-workflow",
 ];
+
+/** The arguments that can hold a skill's name: `name` on OpenCode V1, `id` on V2, the rest on compatible hosts. */
+const SKILL_NAME_FIELDS = ["name", "skill", "skillName", "skill_name", "id"] as const;
+
+const UNREADABLE_SKILL_NAME =
+  "Stride could not read which skill this call activates, so it was refused. " +
+  "Pass the skill's `name`, or its `id` on OpenCode V2. " +
+  "(Set STRIDE_ALLOW_DIRECT=1 to bypass.)";
 
 /** Maximum age of a marker before it is treated as stale (4 hours, in ms). */
 export const MARKER_FRESHNESS_MS = 4 * 60 * 60 * 1000;
@@ -192,8 +201,10 @@ export function gateSkillActivation(input: GateInput): GateDecision {
  * "allow" for non-skill-activation tools or skills that aren't in the
  * protected list.
  *
- * Skill-name extraction tries the most common argument field names in
- * order: `name`, `skill`, `skillName`, `skill_name`.
+ * Every field that can hold the name is checked, because which one the host
+ * uses is not known here: `name` on OpenCode V1, `id` on V2. A call that names
+ * two skills is refused when either is refused. A call that names none is
+ * refused too: neither host can load a skill from it.
  */
 export function gateToolCall(
   toolName: string,
@@ -206,17 +217,17 @@ export function gateToolCall(
     return "allow";
   }
 
-  let skillName = "";
-  if (toolArgs && typeof toolArgs === "object") {
-    const args = toolArgs as Record<string, unknown>;
-    for (const field of ["name", "skill", "skillName", "skill_name"] as const) {
-      const value = args[field];
-      if (typeof value === "string" && value.length > 0) {
-        skillName = value;
-        break;
-      }
-    }
+  const args = (toolArgs ?? {}) as Record<string, unknown>;
+  const names = SKILL_NAME_FIELDS.map((field) => args[field]).filter(
+    (value): value is string => typeof value === "string" && value.trim() !== "",
+  );
+  if (names.length === 0 && env.STRIDE_ALLOW_DIRECT !== "1") {
+    return { decision: "block", reason: UNREADABLE_SKILL_NAME };
   }
 
-  return gateSkillActivation({ skillName, projectDir, env, now });
+  for (const skillName of names) {
+    const decision = gateSkillActivation({ skillName, projectDir, env, now });
+    if (decision !== "allow") return decision;
+  }
+  return "allow";
 }

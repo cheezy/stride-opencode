@@ -1,7 +1,8 @@
 // What a host tells the hook logic about one tool call, in this plugin's own
-// words (W3381). An adapter, ./v1 for OpenCode V1, turns the host's payloads
-// into these shapes, and ./core reads nothing else, so the logic exists once
-// for every host. Names here are deliberately not a host's names.
+// words (W3381). An adapter, ./v1 for OpenCode V1 or ./v2 for V2, turns the
+// host's payloads into these shapes, and ./core reads nothing else, so the
+// logic exists once for every host. Names here are deliberately not a host's
+// names.
 import type { HookName } from "./parser";
 import type { PackageJsonReader } from "./version-check";
 

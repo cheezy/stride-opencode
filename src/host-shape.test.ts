@@ -72,8 +72,9 @@ describe("V1 entry", () => {
     expect(entryFault({ default: { id: "stride", server: {} } })).toBe("server is not a function");
   });
 
-  it("V1 entry: src/index.ts still loads for a config that names it by path", () => {
-    expect(index.default).toEqual({ id: "stride", server: index.StridePlugin });
+  it("V1 entry: src/index.ts still loads for a config that names it by path", async () => {
+    expect(index.default).toBe((await entryModule(packageJson().main)).default as typeof index.default);
+    expect(index.default).toMatchObject({ id: "stride", server: index.StridePlugin });
   });
 });
 

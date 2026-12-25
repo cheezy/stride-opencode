@@ -26,6 +26,15 @@ The audit also found **zero** GitHub releases without a matching tag, so the rec
 
 ## [Unreleased]
 
+### Added
+
+- **OpenCode V2 runs the hooks** (W3382). The default export now also has V2's `setup`, beside V1's `server`, so one package serves both. On V2 the `.stride.md` sections, the claimed task file, the upload of the changed files, the skill gate, the heartbeat, the session signal and the update notice work as on V1. Two limits: a claim or completion that OpenCode moves to the background is not read, and a call from a Code Mode script runs the same sections, and a failing `after_doing` stops it, but the script does not see the result of the sections that run after the call. The subagent steps and the session events are not reported on V2 yet, so until then the session signal takes a subagent's session for the current one while the subagent works.
+
+### Changed
+
+- **The skill gate checks every argument that can name a skill** (W3382), now also `id`, which is V2's. A skill call that names a refused sub-skill in one argument and an allowed skill in another is refused. So is one that names no skill the gate can read, which it let through before; `STRIDE_ALLOW_DIRECT=1` still lets both through.
+- **`@opencode-ai/plugin` and `@opencode/plugin` are optional peers** (W3382). Only their types are used.
+
 ### Fixed
 
 - **OpenCode loads a module with one export** (D520). `package.json` now names `src/plugin.ts`, whose only export is the `{ id: "stride", server }` object, as `main` and as the `./server` export. 1.52.1 gave `src/index.ts` the same object but left its helper exports in the module OpenCode loads. An `opencode.json` that names `src/index.ts` by path still works.

@@ -514,12 +514,13 @@ describe("the V1 adapter", () => {
 });
 
 describe("the boundary between the core and its hosts", () => {
-  /** Every module but the adapter and the two that only re-export it. */
+  /** Every module but the two adapters and the two that only pass them on. */
   const NEUTRAL = readdirSync(import.meta.dir).filter(
-    (name) => name.endsWith(".ts") && !name.endsWith(".test.ts") && !["v1.ts", "index.ts", "plugin.ts"].includes(name),
+    (name) => name.endsWith(".ts") && !name.endsWith(".test.ts") && !["v1.ts", "v2.ts", "index.ts", "plugin.ts"].includes(name),
   );
-  /** Imports of a host's package or adapter, and the names of V1's own fields and events. */
-  const HOST = /@opencode-ai|["']\.\/(?:v1|index)["']|sessionID|callID|parentID|promptAsync|\.output\b|(?<!\.)\.args\b|tool\.execute|session\.(?:idle|created)/;
+  /** Imports of a host's package or adapter, and the names of V1's and V2's own fields and events. */
+  const HOST =
+    /@opencode-ai|@opencode\/|["']\.\/(?:v1|v2|index|plugin)["']|sessionID|callID|parentID|promptAsync|\.output\b|(?<!\.)\.args\b|tool\.execute|execute\.(?:before|after)|session\.(?:idle|created)/;
   const source = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
   const code = (name: string) => source(name).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
 
@@ -528,13 +529,14 @@ describe("the boundary between the core and its hosts", () => {
     for (const name of NEUTRAL) expect([name, HOST.exec(code(name))?.[0]]).toEqual([name, undefined]);
     // The same search does find them where they belong.
     for (const word of ["@opencode-ai", "sessionID", "callID", "promptAsync"]) expect(code("v1.ts")).toContain(word);
-    expect(HOST.test(code("v1.ts"))).toBe(true);
+    for (const word of ["@opencode/", "sessionID", "execute.before"]) expect(code("v2.ts")).toContain(word);
+    for (const name of ["v1.ts", "v2.ts"]) expect(HOST.test(code(name))).toBe(true);
   });
 
   it("keeps the files index.ts was split into under 600 lines", () => {
     const split = [
       ...["core.ts", "host-call.ts", "hook-context.ts", "diff-upload.ts", "section-runner.ts", "notices.ts"],
-      ...["session-watch.ts", "stride-command.ts", "stride-reply.ts", "task-record.ts", "v1.ts", "index.ts"],
+      ...["session-watch.ts", "stride-command.ts", "stride-reply.ts", "task-record.ts", "v1.ts", "v2.ts", "index.ts"],
     ];
     for (const name of split) expect(source(name).split("\n").length).toBeLessThan(600);
   });

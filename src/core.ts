@@ -4,7 +4,7 @@
 // before(), after() and event(), and refuses the call when before() returns a
 // text. Nothing here, nor in the modules it calls, imports a host's package or
 // reads a host's payload, and an adapter holds no Stride rule. ./v1 is OpenCode
-// V1's.
+// V1's and ./v2 is V2's.
 import { clearEnvCache, clearLoopState, readCanonicalResponse, writeCanonicalResponse } from "./capture";
 import { readClaimOutput } from "./claim-reply";
 import {
