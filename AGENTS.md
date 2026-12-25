@@ -79,7 +79,7 @@ When skills reference Claude Code tool names, use OpenCode equivalents:
 | `Read` | `read` |
 | `Grep` | `grep` |
 | `Glob` | `glob` |
-| `Bash` | `bash` |
+| `Bash` | `bash` on OpenCode V1, `shell` on V2 |
 | `Edit` | `edit` |
 | `Write` | `write` |
-| `Agent` | `@agent-name` (subagent mention) |
+| `Agent` | `task` on OpenCode V1, `subagent` on V2 |

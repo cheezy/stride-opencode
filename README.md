@@ -4,17 +4,32 @@ Task lifecycle skills, custom subagents, and automatic hook execution for [Strid
 
 This plugin provides three things:
 
-1. A **TypeScript plugin** that intercepts Stride API calls and runs `.stride.md` hooks automatically (via `tool.execute.before` / `tool.execute.after` events).
+1. A **TypeScript plugin** that intercepts Stride API calls and runs `.stride.md` hooks automatically (around each tool call, on OpenCode V1 and V2).
 2. Seven **skills** (`stride-workflow` orchestrator plus six phase-specific skills) loaded into `.opencode/skills/` and invoked via OpenCode's native `skill` tool.
-3. Five **subagents** (`task-explorer`, `task-enricher`, `task-reviewer`, `task-decomposer`, `hook-diagnostician`) loaded into `.opencode/agents/` and invoked via `@mention` in chat.
+3. Five **subagents** (`task-explorer`, `task-enricher`, `task-reviewer`, `task-decomposer`, `hook-diagnostician`) loaded into `.opencode/agents/` and invoked by name in chat or by the skills.
+
+## Supported OpenCode versions
+
+The plugin supports **OpenCode 1.18.29 or newer** and **OpenCode 2.x**. Run `opencode --version` to see which you have; this README calls them V1 and V2.
+
+| | Versions | Tested in | Key in `opencode.json` |
+|---|---|---|---|
+| V1 | 1.18.29 or newer | 1.19.6 | `plugin` |
+| V2 | 2.x | 2.6.7 | `plugins` |
+
+"Tested in" names the versions `bun run test:host` runs the plugin in; the others in each range are not run. 1.18.29 is the first V1 release that loads this form of plugin, according to [OpenCode's migration guide](https://opencode.ai/docs/build/plugins/migrate-v1.md). On any version, [one command](#step-4--check-that-the-hooks-are-running) shows whether the hooks are running.
+
+**Updating from 1.52.1 or older?** Your `.stride.md` hooks may never have run: see [Updating an existing install](#updating-an-existing-install).
 
 ## Installation
 
-Installation is **two separate steps** — the plugin and the skills/agents are distributed in the same repository but loaded by OpenCode through different mechanisms.
+The plugin and the skills/agents are distributed in the same repository but loaded by OpenCode through different mechanisms, so you install them in **two separate steps**. Then create the config files and check that the hooks are running.
 
 ### Step 1 — Install the plugin (for automatic hook execution)
 
-Add the plugin to your project's `opencode.json` or global `~/.config/opencode/opencode.json`:
+Add the plugin to your project's `opencode.json` or global `~/.config/opencode/opencode.json`. The key depends on your OpenCode version.
+
+**V1** (1.18.29 or newer) — `plugin`:
 
 ```json
 {
@@ -22,50 +37,65 @@ Add the plugin to your project's `opencode.json` or global `~/.config/opencode/o
 }
 ```
 
-OpenCode installs plugins automatically using **Bun** at startup, caching them under `~/.cache/opencode/node_modules/`. See [OpenCode's plugins docs](https://opencode.ai/docs/plugins/) for details.
+**V2** (2.x) — `plugins`:
 
-> **npm package status:** The `opencode-stride` npm package is not currently published. Use the `github:cheezy/stride-opencode` reference above. If you need pinning, add a ref: `github:cheezy/stride-opencode#v1.52.1` (branch, tag, or commit SHA). OpenCode's docs only document npm package names in `"plugin"`, but Bun resolves `github:owner/repo` references as npm-install targets, so this works.
+```json
+{
+  "plugins": ["github:cheezy/stride-opencode"]
+}
+```
 
-Alternatively, if you prefer not to auto-install, clone the repo anywhere and name its entry file by absolute path:
+V1 ignores `plugins`, so use the key for the version you run. OpenCode installs the plugin at its next start and keeps the copy under `~/.cache/opencode/`. See [OpenCode's plugins docs](https://opencode.ai/docs/plugins/), written for V2, for details.
+
+> **npm package status:** The `opencode-stride` npm package is not currently published. Use the `github:cheezy/stride-opencode` reference above. If you need pinning, add a ref: `github:cheezy/stride-opencode#v1.53.0` (branch, tag, or commit SHA). Both V1 and V2 install the reference with and without a tag. V2 needs 1.53.0 or newer.
+
+Alternatively, if you prefer not to auto-install, clone the repo anywhere and name the clone's folder by absolute path, under the same key as above:
 
 ```bash
 git clone https://github.com/cheezy/stride-opencode.git ~/stride-opencode
 ```
 
+V1:
+
 ```json
 {
-  "plugin": ["file:///home/you/stride-opencode/src/plugin.ts"]
+  "plugin": ["file:///home/you/stride-opencode"]
 }
 ```
 
-A clone placed in `.opencode/plugins/` alone is not loaded: OpenCode reads only the `.ts` and `.js` files directly in that folder.
+V2:
+
+```json
+{
+  "plugins": ["file:///home/you/stride-opencode"]
+}
+```
+
+Name the folder, not a file in it: V2 skips a path to a file such as `src/plugin.ts`, and logs `configured plugin path must be a directory`. V1 accepts both.
+
+A clone placed in `.opencode/plugins/` needs no entry on V2, which loads the folders in there. V1 does not load it: it reads only the `.ts` and `.js` files directly in that folder.
 
 Once installed, the plugin tells you when a newer release exists — see [Plugin update notice](#plugin-update-notice) below.
 
 ### Step 2 — Install the skills and subagents (for the workflow itself)
 
-**Important:** OpenCode does NOT auto-discover skills or agents from inside an installed plugin. They must live on disk at the documented paths below, regardless of whether the plugin is installed via `github:` or locally.
+**Important:** OpenCode does NOT auto-discover skills or agents from inside an installed plugin. They must live on disk at the documented paths below, regardless of whether the plugin is installed via `github:` or locally. The paths are the same on V1 and V2.
 
-Clone the repo and copy the skills/agents into your project:
+Clone the repo, then copy the 7 skills, the 5 subagents and the 3 native commands (`/create-tasks`, `/create-goals`, `/work-continuously`) into your project:
 
 ```bash
-# Clone once somewhere
 git clone https://github.com/cheezy/stride-opencode.git /tmp/stride-opencode
-
-# Copy the 7 skills (each is a directory with a SKILL.md; stride-workflow/ also
-# carries continuous mode's three scripts: stride-wait.sh, stride-continuous.sh, stride-skip-list.sh)
-mkdir -p .opencode/skills
+mkdir -p .opencode/skills .opencode/agents .opencode/commands
 cp -R /tmp/stride-opencode/skills/. .opencode/skills/
-
-# Copy the 5 subagent markdown files
-mkdir -p .opencode/agents
 cp /tmp/stride-opencode/agents/*.md .opencode/agents/
-
-# Copy the 3 native commands (/create-tasks, /create-goals, /work-continuously)
-mkdir -p .opencode/commands
 cp /tmp/stride-opencode/commands/*.md .opencode/commands/
+```
 
-# Copy the project-level AGENTS.md (orientation for the main agent)
+If you pinned the plugin to a tag, clone the same one: add `--branch v1.53.0` to `git clone`.
+
+Then copy `AGENTS.md`, which tells the main agent how to work with Stride. **This replaces the file:** if your project has its own `AGENTS.md`, add this text to it instead.
+
+```bash
 cp /tmp/stride-opencode/AGENTS.md AGENTS.md
 ```
 
@@ -78,11 +108,49 @@ cp /tmp/stride-opencode/agents/*.md ~/.config/opencode/agents/
 cp /tmp/stride-opencode/commands/*.md ~/.config/opencode/commands/
 ```
 
-Per [OpenCode's skills docs](https://opencode.ai/docs/skills/), skills are also discovered from `.claude/skills/` and `.agents/skills/` — so a project that already uses the Claude Code stride plugin will pick these up from the same `.claude/skills/` directory without a separate copy.
+Each project still needs the `AGENTS.md` text, or add it to `~/.config/opencode/AGENTS.md`, which OpenCode reads for every project.
+
+Per [OpenCode's skills docs](https://opencode.ai/docs/skills/), skills are also discovered from `.claude/skills/` and `.agents/skills/`, so you can copy them there instead. Copy them from this repository: the skills of the Claude Code stride plugin have the same names but describe that plugin's hooks, not this one's.
 
 ### Step 3 — Create the Stride config files (one-time per project)
 
 Create `.stride_auth.md` and `.stride.md` at your project root (see [Setup](#setup) below).
+
+### Step 4 — Check that the hooks are running
+
+Restart OpenCode in the project; V2 keeps a background server, so run `opencode service restart` first. Then ask the agent to run this command, on its own:
+
+```bash
+printenv STRIDE_HOOKS_ACTIVE
+```
+
+It prints the plugin's version, such as `1.53.0`, when the hooks are running (or `unknown`, when the plugin cannot read its own version). If it prints nothing, OpenCode did not load the plugin or still uses an older copy of it, which never sets this variable: [update the plugin](#updating-an-existing-install), or see [Plugin not loading](#plugin-not-loading). It works only inside OpenCode, not in a terminal of your own.
+
+### Updating an existing install
+
+**In earlier releases the hooks did not run on every OpenCode version, and nothing said so.** This is what `bun run test:host`'s script found when it ran every tagged release before 1.53.0:
+
+| Release | OpenCode 1.19.6 | OpenCode 2.6.7 |
+|---|---|---|
+| 1.52.0 and all before it | No hook ran | No hook ran |
+| 1.52.1 | The hooks ran | No hook ran |
+
+In 1.52.1 the hooks also did not run in a folder that is not a git repository, which that script does not try.
+
+Where no hook ran, a task could be completed without your `## after_doing` commands (your tests, say) ever running, while the agent told Stride that they had passed. **Run those checks again on finished work you rely on.**
+
+To update:
+
+1. **Update the plugin.** If you pinned a tag, change it to `#v1.53.0`. Otherwise remove OpenCode's copy, and it installs the current one at its next start:
+   - V1: `rm -rf ~/.cache/opencode/packages/github:cheezy/stride-opencode`
+   - V2: `rm -rf ~/.cache/opencode/npm/git-stride-opencode-[0-9a-f]*`. `opencode plugin update` did not update the plugin when we tried it in 2.6.7.
+
+   For a clone, run `git pull` in it.
+2. **On V2, check the entry.** Use the `plugins` key, and a folder rather than `src/plugin.ts` for a clone.
+3. **Copy the skills, subagents, commands and `AGENTS.md` again**, as in Step 2, from a fresh clone of the same release (remove an old `/tmp/stride-opencode` first). OpenCode and the plugin never update copied files, and the older skills tell the agent that the hooks ran without checking. If you edited your project's `AGENTS.md`, merge the change instead of copying over it.
+4. **Restart OpenCode and check** as in Step 4.
+
+Update the plugin and the skills together: with newer skills and an older plugin, the agent would run every section a second time.
 
 ## Setup
 
@@ -96,7 +164,17 @@ Before using the plugin, create two configuration files in your project root.
 - **User Email:** `your-email@example.com`
 ```
 
-Add `.stride_auth.md` to your `.gitignore` — it contains secrets.
+Create the token in Stride, on your board's **Tokens** tab.
+
+Add these lines to your `.gitignore`. The first file contains secrets; the others are the plugin's own state, which a `git add -A` in a hook would otherwise commit:
+
+```gitignore
+.stride_auth.md
+.stride/
+.stride-env-cache
+.stride-changed-files.json
+.stride-diff-upload-state
+```
 
 ### 2. `.stride.md` (required, version controlled)
 
@@ -154,7 +232,7 @@ OpenCode walks up from the current working directory to the git worktree root lo
 |---|---|---|
 | Skills | `.opencode/skills/<name>/SKILL.md`, `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md` | `~/.config/opencode/skills/<name>/SKILL.md`, `~/.claude/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md` |
 | Subagents | `.opencode/agents/<name>.md` | `~/.config/opencode/agents/<name>.md` |
-| AGENTS.md | Any parent directory up to the git root | Not applicable |
+| AGENTS.md | Any parent directory up to the git root | `~/.config/opencode/AGENTS.md` |
 
 ## Mandatory Skill Chain
 
@@ -165,10 +243,11 @@ Every Stride skill is **mandatory** — not optional. Each skill contains requir
 OpenCode skills are invoked explicitly via the native `skill` tool:
 
 ```
-skill({ name: "stride-workflow" })
+skill({ name: "stride-workflow" })   // V1
+skill({ id: "stride-workflow" })     // V2
 ```
 
-The agent reads the tool's description listing and invokes skills by name when their trigger condition matches. Start each Stride session by calling `skill({ name: "stride-workflow" })` — that orchestrator walks through the full lifecycle (claim → explore → implement → review → complete) in one skill and references the other six as needed.
+The agent reads the tool's description listing and invokes skills by name when their trigger condition matches. Start each Stride session by loading `stride-workflow` — that orchestrator walks through the full lifecycle (claim → explore → implement → review → complete) in one skill and references the other six as needed.
 
 ### Workflow order
 
@@ -228,7 +307,7 @@ The `stride-creating-tasks` skill also documents the optional `parent_goal` fiel
 | `task-decomposer` | subagent | Break goals into dependency-ordered child tasks |
 | `hook-diagnostician` | subagent | Diagnose hook failures with prioritized fix plans |
 
-Invoke agents via `@mention` in chat (e.g., `@task-explorer`) or automatically by the `stride-subagent-workflow` skill based on task complexity. See [OpenCode's agents docs](https://opencode.ai/docs/agents/) for the frontmatter fields supported (description, mode, model, temperature, permission).
+Invoke agents by name in chat (on V1 also with an `@mention`, e.g. `@task-explorer`) or automatically by the `stride-subagent-workflow` skill based on task complexity. The agent starts them with OpenCode's `task` tool on V1 and its `subagent` tool on V2. See [OpenCode's agents docs](https://opencode.ai/docs/agents/) for the frontmatter fields supported (description, mode, model, temperature, permission).
 
 The `task-reviewer` emits a structured `reviewer_result` JSON block (**schema 1.7**) — `status`, `issue_counts`, `issues[]`, `acceptance_criteria[]`, `project_checks[]` (parsed from a project `CODE-REVIEW.md`), and the per-section `testing_strategy` / `patterns` / `pitfalls` / `security_considerations` verdicts — `security_considerations` is the fifth review_queue-scored field. Since **schema 1.6**, the block may also carry an OPTIONAL top-level `behaviour_test_matrix` verdict — `{ status, note, rows[] }`, one echoed row per row of the task's own matrix — emitted only when the task supplied a `behaviour_test_matrix` and omitted entirely otherwise (never required). Since **schema 1.5**, the `security_considerations` verdict may also carry an OPTIONAL nested `considerations[]` breakdown — one `{ consideration, status: mitigated | partial | unmitigated, evidence, note }` entry per listed consideration — populated when the deep security review below runs and absent otherwise (never required). The orchestrator extracts that block and persists it verbatim into the completion payload (merged with the legacy summary fields) so the Stride review queue renders the full review rather than a bare issue count. The schema is owned by `agents/task-reviewer.md`.
 
@@ -303,7 +382,7 @@ The plugin provides automatic hook execution — a native TypeScript implementat
 
 ### How it works
 
-The plugin subscribes to OpenCode's `tool.execute.before` and `tool.execute.after` events. When an agent makes a Stride API call via `curl` or any shell command, the plugin:
+The plugin subscribes to the events OpenCode sends before and after each tool call: `tool.execute.before` and `tool.execute.after` on V1, `execute.before` and `execute.after` on V2. The rest of this README uses V1's names for both. When an agent makes a Stride API call via `curl` or any shell command, the plugin:
 
 1. Detects the Stride API endpoint in the command
 2. Routes to the correct `.stride.md` section based on the endpoint and event timing
@@ -320,7 +399,7 @@ An installed plugin can still fail to load, and then no hook runs. While its hoo
 
 ### Hook routing
 
-| API Call | Event | Hook Executed |
+| API Call | Event (V1's name) | Hook Executed |
 |----------|-------|---------------|
 | `POST /api/tasks/claim` | `tool.execute.after` | `before_doing` |
 | `PATCH /api/tasks/:id/complete` | `tool.execute.before` | `after_doing` (blocks on failure) |
@@ -336,7 +415,7 @@ An installed plugin can still fail to load, and then no hook runs. While its hoo
 | `before_review` | After marking complete | Yes | 60s |
 | `after_review` | After review approval | Yes | 60s |
 
-**Blocking hooks** prevent the API call from proceeding if any command fails. The agent receives a structured error with the failed command, exit code, and output.
+**Blocking** means that the agent must fix a failure before it goes on. Only `after_doing` runs before its API call, so only a failing `after_doing` stops the call; the others run after theirs. In each case the agent receives a structured error with the failed command, exit code and output.
 
 **Hook time budget.** The plugin gives each section the time in the table, and `after_goal` 60 seconds, shared by all of its commands. When it runs out, the plugin stops the running command with everything it started, and the section fails with exit code `124` and `"timed_out": true`. The limits are fixed: there is no `hooks.json` and no setting that changes them, so split or shorten a suite that needs longer. A process that a command leaves in the background goes on running. If it keeps the command's output open, the section waits one second for it and then goes on; end the command with `wait` when its work has to be done first.
 
@@ -389,14 +468,14 @@ So when enabled this **starts a new turn**; it does not stop an old one from end
 
 ### Plugin update notice
 
-An outdated install keeps running old code with no visible sign: Bun installs the plugin once and OpenCode reuses that cached copy, so fixes published later never reach you until you update. To make that visible, the plugin checks once per OpenCode run whether a newer release exists.
+An outdated install keeps running old code with no visible sign: OpenCode installs the plugin once and reuses that cached copy, so fixes published later never reach you until you update. To make that visible, the plugin checks once per OpenCode run whether a newer release exists.
 
 - **What it compares.** The `version` field of the installed plugin's own `package.json` against the `tag_name` of the latest GitHub release of `cheezy/stride-opencode` (one unauthenticated request to the GitHub releases API, carrying no project data, abandoned after 3 seconds). Both values must be plain `MAJOR.MINOR.PATCH`; they are compared number by number, so `1.10.0` is newer than `1.9.0`.
 - **When it speaks.** Only when the installed version is strictly older. It then adds one line, starting `[stride-opencode] Plugin update available`, to the end of one ordinary tool result, naming both versions and how to update. The `stride-workflow` skill tells the agent to pass that line on to you once and carry on. It is never attached to the output of a Stride API call (anything under `/api/tasks` or `/api/agent`), and it never appears twice in one run. "Once" is per OpenCode process rather than per session, so when a subagent's tool call happens to come first, the line lands in that subagent's result instead of the main conversation.
 - **When it stays silent.** The install is current or newer (a local development checkout), the machine is offline, GitHub rate-limits the request or answers with an error, the lookup times out, either version is not a plain numeric version, or the installed `package.json` cannot be read. None of these produces an error.
 - **It never blocks.** The lookup runs in the background from plugin start-up; no session, tool call or task claim waits for it.
 - **What it covers.** The plugin package only. The `skills/` and `agents/` you copied in Step 2 carry no version marker, so the notice cannot tell whether those copies are current — refresh them whenever you update the plugin.
-- **How to update.** Pin the release it names in `opencode.json` (`"github:cheezy/stride-opencode#vX.Y.Z"`), or remove the cached copy from OpenCode's cache under `~/.cache/opencode/` so the unpinned reference installs afresh, then restart OpenCode and repeat Step 2 from the same release. If you pinned an older release on purpose, the notice appears once per run as a reminder.
+- **How to update.** Pin the release it names in `opencode.json` (`"github:cheezy/stride-opencode#vX.Y.Z"`), or, for an unpinned reference, remove OpenCode's copy so that it installs afresh; [Updating an existing install](#updating-an-existing-install) has the command for V1 and for V2. Then repeat Step 2 from the same release and restart OpenCode. If you pinned an older release on purpose, the notice appears once per run as a reminder.
 - **Turning it off.** Set `STRIDE_OPENCODE_VERSION_CHECK=0` (also `false`, `off` or `no`) in the environment OpenCode starts from.
 
 ### Claim heartbeat and the stop message
@@ -477,7 +556,7 @@ Unlike shell-script hooks used on other platforms, the OpenCode plugin approach 
 
 - **Cross-platform** — runs on macOS, Linux, and Windows without separate `.sh` and `.ps1` scripts
 - **Native JSON** — parses API responses directly without `jq` dependency
-- **Single file** — no external hook scripts, configuration files, or shell wrappers
+- **Self-contained** — no external hook scripts, configuration files, or shell wrappers
 - **Structured errors** — returns typed error objects instead of parsing stderr text
 - **Environment caching** — automatically extracts task metadata from claim responses and makes it available as environment variables (`$TASK_ID`, `$TASK_IDENTIFIER`, `$TASK_TITLE`, etc.) in subsequent hooks
 
@@ -498,19 +577,22 @@ When skills reference tool names from other platforms, use OpenCode equivalents:
 | `Read` / `read_file` | `read` (also images and PDFs, on opencode 1.16.2 — see "What `read` can show") |
 | `Grep` / `grep_search` | `grep` |
 | `Glob` | `glob` |
-| `Bash` / `run_shell_command` | `bash` |
+| `Bash` / `run_shell_command` | `bash` on V1, `shell` on V2 |
 | `Edit` / `replace` | `edit` |
 | `Write` / `write_file` | `write` |
-| `Agent` | `@agent-name` (subagent mention) |
+| `Agent` | `task` on V1 (or an `@agent-name` mention in chat), `subagent` on V2 |
 
 ## Troubleshooting
 
 ### Plugin not loading
 
-- Verify `opencode.json` has the plugin listed: `"plugin": ["github:cheezy/stride-opencode"]`
-- Check that the repo reference resolves: run `bun add github:cheezy/stride-opencode` in a scratch directory to confirm Bun can pull it
-- Look for Bun install errors in OpenCode's startup output
-- Run `opencode run --print-logs "hello"` and look for `service=plugin`. `Plugin export is not a function` means a release up to 1.52.0, which OpenCode 1.16.2 refuses to load: update the plugin
+- Check that `opencode --version` is 1.18.29 or newer
+- Verify `opencode.json` lists the plugin under the key for your version: `"plugin": ["github:cheezy/stride-opencode"]` on V1, `"plugins": ["github:cheezy/stride-opencode"]` on V2
+- Run `opencode run --print-logs "hello"` (on V2, `opencode run --standalone --print-logs "hello"`) and look for `plugin`:
+  - `Plugin export is not a function` (V1) means a release up to 1.52.0: update the plugin
+  - `Plugin must export a default definition with an id and an effect or setup function` (V2) means a release up to 1.52.1: update the plugin
+  - `configured plugin path must be a directory` (V2) means the entry names a file: name the clone's folder
+- An install error there means OpenCode could not fetch the repository: check that this machine can reach GitHub
 
 ### Hooks not firing
 
@@ -529,7 +611,7 @@ When skills reference tool names from other platforms, use OpenCode equivalents:
 ### Missing environment variables in hooks
 
 - Environment variables (`$TASK_ID`, `$TASK_TITLE`, etc.) are extracted from the claim API response
-- They are only available after a successful claim in the same session
+- They are available after a successful claim. The plugin keeps them in `.stride-env-cache`, so they outlast a restart of OpenCode, until `after_review`
 - If variables are missing, the claim response may not have included the expected fields
 - A claim passes on only the variables the server documents (`TASK_*`, `BOARD_*`, `COLUMN_*`, `AGENT_NAME`, `HOOK_NAME`), and only from its own reply
 
@@ -542,7 +624,7 @@ When skills reference tool names from other platforms, use OpenCode equivalents:
 ### Subagents not available
 
 - Verify agent files are at `.opencode/agents/<name>.md` or `~/.config/opencode/agents/<name>.md`
-- Invoke agents via `@agent-name` in chat
+- Ask for the agent by its name in chat; `@agent-name` works on V1
 - Check frontmatter has `description:` and `mode: subagent`
 
 ### `npm` package `opencode-stride` is missing

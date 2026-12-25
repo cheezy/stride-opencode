@@ -187,8 +187,8 @@ describe("buildStaleWarning", () => {
     expect(line).toContain("1.0.0");
     expect(line).toContain("v1.40.0");
     expect(line).toContain("github:cheezy/stride-opencode#v1.40.0");
-    expect(line).toContain("skills/");
-    expect(line).toContain("agents/");
+    // What the README has you copy, and before the restart that loads it.
+    expect(line).toContain("copy skills/, agents/, commands/ and AGENTS.md again from v1.40.0, then restart OpenCode");
     expect(line).toContain("pin");
     expect(line).not.toContain("\n");
   });

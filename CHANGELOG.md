@@ -24,10 +24,24 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
-## [Unreleased]
+## [1.53.0] - 2026-12-25
+
+**In earlier releases the `.stride.md` hooks did not run on every OpenCode version, and nothing said so.** `bun run test:host`'s script was run against every tagged release before this one:
+
+- **1.52.0 and all before it** ran no hook on OpenCode 1.19.6 or on 2.6.7.
+- **1.52.1** ran the hooks on 1.19.6 but none on 2.6.7. No release before this one has the entry point OpenCode 2.x needs.
+
+In 1.52.1 the hooks also did not run in a folder that is not a git repository, which that script does not try.
+
+Where no hook ran, a task could be completed without its `## after_doing` commands, such as the tests, ever running, while the agent reported to Stride that they had passed. A failing check stopped nothing.
+
+**What to do:** update the plugin, copy the skills, subagents, commands and `AGENTS.md` again (the plugin never updates copied files), restart OpenCode, and ask the agent to run `printenv STRIDE_HOOKS_ACTIVE`: it prints the version when the hooks run and nothing when they do not. Then run your checks again on finished work you rely on. The README's "Updating an existing install" has the steps for each version.
+
+This release supports OpenCode 1.18.29 or newer and 2.x. It was run in 1.19.6 and 2.6.7.
 
 ### Added
 
+- **The README says which OpenCode versions work and how to install on each** (W3386): the `plugin` key on V1 and `plugins` on V2, a check that the hooks are running, and how to update an existing install. SECURITY.md lists what the plugin reads on V2.
 - **OpenCode V2 runs the hooks** (W3382). The default export now also has V2's `setup`, beside V1's `server`, so one package serves both. On V2 the `.stride.md` sections, the claimed task file, the upload of the changed files, the skill gate, the heartbeat, the session signal and the update notice work as on V1. Two limits: a claim or completion that OpenCode moves to the background is not read, and a call from a Code Mode script runs the same sections, and a failing `after_doing` stops it, but the script does not see the result of the sections that run after the call.
 - **The subagent steps and session events on OpenCode V2** (W3383). A dispatch of the explorer, a `Plan` subagent or the reviewer sends `started` before the call, as on V1. V2's `subagent` call returns while the subagent still works, so `finished` waits until the subagent's session goes idle, and the duration covers its work. A follow-up to a subagent that is still working belongs to the same step. A subagent's session keeps its parent's key in the session signal, and the opt-in advisory continuation works too. The plugin stops listening to the session events when OpenCode unloads it.
 - **The skills check that the hooks are really running** (W3384). While its hooks are registered, the plugin sets `STRIDE_HOOKS_ACTIVE` to its version in every shell command OpenCode starts. The skills run `printenv STRIDE_HOOKS_ACTIVE` before the first claim. When it prints nothing, the agent runs each `.stride.md` section by hand and sends the real result; the placeholder result is allowed only when it prints a value. Update the plugin and the skills together: an older plugin never sets the variable, so newer skills would run every section twice.
@@ -38,9 +52,19 @@ The audit also found **zero** GitHub releases without a matching tag, so the rec
 - **The skill gate checks every argument that can name a skill** (W3382), now also `id`, which is V2's. A skill call that names a refused sub-skill in one argument and an allowed skill in another is refused. So is one that names no skill the gate can read, which it let through before; `STRIDE_ALLOW_DIRECT=1` still lets both through.
 - **On OpenCode V2 the plugin does not load when the shell hook is refused** (W3384). Its tool hooks would otherwise run beside an agent that runs the sections by hand.
 - **`@opencode-ai/plugin` and `@opencode/plugin` are optional peers** (W3382). Only their types are used.
+- `package.json` has an `exports` map, so `opencode-stride` gives only the plugin object (D520). The helpers that 1.5.0 made importable from it (`gateSkillActivation`, `gateToolCall` and the two skill lists) no longer are; a program that needs one can import `src/index.ts` from a clone by path.
+- The hook tests take their payloads from `src/fixtures/v1-payloads.ts`, which copies what OpenCode V1 sends and names the source files and tag, v1.19.6 (D520). They had used a shape OpenCode never sends. The fixtures are not in the published package.
+- The new `src/runtime.ts` runs git and the hooks, and reads and writes the files that went through Bun until now, with Node's own modules (W3380). The plugin no longer needs the `$` shell that OpenCode V1 passes to a plugin and V2 does not. Apart from the fixes above, the diffs, the time budgets and the hook results are as before. In `src/index.ts`, `captureChangedFiles` and `resolveSnapshotBase` no longer take `$` as their first argument.
+- `src/index.ts` is split by concern, and what Stride does no longer depends on OpenCode's payloads (W3381). `src/core.ts` and the modules it uses work on one tool call in the plugin's own shape, defined in `src/host-call.ts`. `src/v1.ts` turns OpenCode V1's payloads into that shape and holds no Stride rule. Apart from what is listed under Fixed, behaviour is unchanged: `src/fixtures/v1-lifecycle.json` records the requests, files and notices of a whole claim, completion and review run from before the split, and a test compares the plugin with it. An `opencode.json` that names `src/index.ts` by path still works.
+- `.stride-env-cache`, `.stride-changed-files.json`, `.stride-diff-upload-state` and `.stride/.last-api-response.json` are replaced whole, so nothing reads a half-written one (W3380). The new text is staged in `.stride/`, which is now also created for these files. Where nothing can be staged there, the file is written in place, as before.
 
 ### Fixed
 
+- The README's local install names the clone's folder, not `src/plugin.ts` in it, because OpenCode V2 skips a path to a file (W3386). Its advice for clearing OpenCode's cache now gives the folder each version uses.
+- **The README's install commands work when pasted into macOS's zsh** (W3386). A comment among them held an apostrophe, so everything after the clone was swallowed and nothing was copied.
+- The README's setup lists the plugin's state files for `.gitignore`, not only `.stride_auth.md`, and says where to create the token, that only a failing `after_doing` stops its call, and that OpenCode also reads a global `AGENTS.md` (W3386).
+- The update notice says to copy the files before the restart, and names all of them (W3386).
+- The skills no longer say that a subagent call always holds the turn (W3386). On OpenCode V2 it returns at once, and the agent is told to wait for the result before it edits a file.
 - **A refused claim no longer loses the work in hand** (W3385). A claim the server refused replaced the task's id with nothing and moved the start of its diff to the last commit, so work that was already committed was missing from the uploaded diff.
 - **A renamed file is uploaded as the old file removed and the new one added** (W3385). Only the new name was sent, so nothing showed that the old file was gone.
 - **A command that only mentions a Stride address runs no section** (W3385). Writing a claim or completion address into a note, or searching for one, ran the sections of a real call. `cat`, `echo`, `grep` and the like are now left alone. A command the plugin cannot read for certain, such as one with a substitution, still runs them, and so does any on Windows.
@@ -65,14 +89,6 @@ The audit also found **zero** GitHub releases without a matching tag, so the rec
 - A tool result that cannot be turned into text no longer makes the plugin's hook fail. The section runs, and no claim or completion is recorded from it.
 - A claim in a repository with no commits no longer saves the word `HEAD` as `TASK_BASE_REF`. It saves none.
 - A version or stop notice on an empty result no longer starts with a blank line.
-
-### Changed
-
-- `package.json` has an `exports` map, so `opencode-stride` gives only the plugin object (D520). The helpers that 1.5.0 made importable from it (`gateSkillActivation`, `gateToolCall` and the two skill lists) no longer are; a program that needs one can import `src/index.ts` from a clone by path.
-- The hook tests take their payloads from `src/fixtures/v1-payloads.ts`, which copies what OpenCode V1 sends and names the source files and tag, v1.19.6 (D520). They had used a shape OpenCode never sends. The fixtures are not in the published package.
-- The new `src/runtime.ts` runs git and the hooks, and reads and writes the files that went through Bun until now, with Node's own modules (W3380). The plugin no longer needs the `$` shell that OpenCode V1 passes to a plugin and V2 does not. Apart from the fixes above, the diffs, the time budgets and the hook results are as before. In `src/index.ts`, `captureChangedFiles` and `resolveSnapshotBase` no longer take `$` as their first argument.
-- `src/index.ts` is split by concern, and what Stride does no longer depends on OpenCode's payloads (W3381). `src/core.ts` and the modules it uses work on one tool call in the plugin's own shape, defined in `src/host-call.ts`. `src/v1.ts` turns OpenCode V1's payloads into that shape and holds no Stride rule. Behaviour is unchanged: `src/fixtures/v1-lifecycle.json` records the requests, files and notices of a whole claim, completion and review run from before the split, and a test compares the plugin with it. An `opencode.json` that names `src/index.ts` by path still works.
-- `.stride-env-cache`, `.stride-changed-files.json`, `.stride-diff-upload-state` and `.stride/.last-api-response.json` are replaced whole, so nothing reads a half-written one (W3380). The new text is staged in `.stride/`, which is now also created for these files. Where nothing can be staged there, the file is written in place, as before.
 
 ## [1.52.1] - 2026-12-24
 

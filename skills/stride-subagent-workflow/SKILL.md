@@ -163,7 +163,7 @@ Without a match — no file, another task's file, an unusable identifier, an exp
 
 The explorer will return a structured summary that opens with `Task statements the current code contradicts`: the task's claims about the code that no longer hold, each with how it was checked, then a `commit window:` line and the claims it could not check (`none found` when nothing is contradicted). After that come each key file's current state, related test files, existing patterns found, and module APIs to reuse. The window lines travel with the invocation as `stride-workflow` Step 3 Branch C computes them; this phase does not restate how.
 
-**This invocation blocks:** OpenCode's `task` tool (opencode 1.16.2) returns only after the explorer has finished, so there is nothing to overlap — no reading or drafting happens while it runs. Background subagents are an experimental opt-in this workflow does not use; `stride-workflow` Step 3 Branch C names the source and the reason.
+**On OpenCode V1 this invocation blocks:** its `task` tool (opencode 1.16.2) returns only after the explorer has finished, so there is nothing to overlap — no reading or drafting happens while it runs. Background subagents are an experimental opt-in this workflow does not use; `stride-workflow` Step 3 Branch C names the source and the reason. **On OpenCode V2** the `subagent` call returns at once and the result arrives later as a message: edit no file before you have read it.
 
 **Use the explorer's output** to inform your implementation — don't discard it. It tells you what exists, what patterns to follow, and what utilities to reuse.
 

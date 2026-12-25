@@ -7,8 +7,8 @@ sync anywhere else.
 ## The three facts
 
 **Where the version lives.** `package.json` (`"version"`) is the only file
-that carries it. No test asserts that it matches the changelog, so keeping
-the two in step is on you.
+that carries it. `src/release.test.ts` fails when it is not the version of the
+newest changelog heading.
 
 **Changelog shape — it changed over time, and the next release has to pick.**
 The history shows two shapes, and both are on the record:
@@ -112,5 +112,5 @@ heading, and the command skips it.)
   gets a release.
 - Older tags are a mix of annotated and lightweight. Recent releases (1.34.0
   onward) use annotated tags on the release commit; keep doing that.
-- The README's version-pin example names an older tag. Refresh it in the
-  release commit if you want it to show the current one.
+- The README names a tag in its pin and update examples (v1.53.0). Change
+  them to the new one in the release commit.

@@ -1,6 +1,6 @@
 {
   "name": "opencode-stride",
-  "version": "1.52.1",
+  "version": "1.53.0",
   "description": "Stride task lifecycle skills and agents for OpenCode: claiming, completing, creating tasks and goals",
   "main": "src/plugin.ts",
   "module": "src/plugin.ts",

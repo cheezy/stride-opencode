@@ -6,11 +6,22 @@ This document describes what the **stride-opencode** plugin sends over the netwo
 
 - **What runs on your machine:** the plugin (TypeScript, loaded by OpenCode), and the shell commands **you** write in your project's `.stride.md`, which the plugin runs around Stride API calls.
 - **Where your secret lives:** `.stride_auth.md`, a project-local file you create and never commit. The plugin reads its `API URL` and `API Token` lines and never logs the token.
-- **Where requests go:** only to the API URL in `.stride_auth.md`.
+- **Where requests go:** only to the API URL in `.stride_auth.md`, apart from the update check, which goes to GitHub ([Other network calls](#other-network-calls)).
+
+## What the plugin reads on OpenCode V2
+
+OpenCode hands the plugin every tool call whole, arguments and result, on V1 and on V2. This is what the plugin uses of it. The code for V2 is [`src/v2.ts`](src/v2.ts).
+
+- **For every tool call:** the tool's name, the ids of the call and of its session, how the call ended, and whether a Code Mode script made it.
+- **For a call with a `command` argument,** which is what a shell call has: the command, to see whether it is a Stride API call. When the call has finished and is a Stride API call, it reads the result for the server's reply. For any other call it takes the text of the result only to add a notice to its end, and neither stores nor sends it.
+- **For the `skill` tool:** the arguments, to see which skill is asked for.
+- **For the `subagent` tool:** what [The step events](#the-step-events) lists, and never the prompt.
+- **What it changes:** it can refuse a call (a failing `## after_doing`, or a `skill` call that activates a sub-skill out of turn or names none it can read), it adds its own notices to the end of a result, and it sets one variable, `STRIDE_HOOKS_ACTIVE`, for the shell ([The hooks signal](#the-hooks-signal)).
+- **What stays on your machine:** all of the above, apart from what the sections below say is sent.
 
 ## The claim heartbeat
 
-While a task is claimed, the plugin posts at most once a minute from OpenCode's `tool.execute.before` and `tool.execute.after` events, and between a `.stride.md` section's commands on the same 60-second rule.
+While a task is claimed, the plugin posts at most once a minute from the events OpenCode sends before and after a tool call (`tool.execute.before` and `tool.execute.after` on V1, `execute.before` and `execute.after` on V2), and between a `.stride.md` section's commands on the same 60-second rule.
 
 - **Request:** `POST /api/tasks/<id>/activity` with `Content-Type: application/json`, `User-Agent: curl/8.0 (stride-heartbeat)`, `Authorization: Bearer <token>` and the body `{"claim_id":<n>,"agent_name":"<agent>","events":[{"step":"heartbeat"}],"client":{"plugin":"stride-opencode","version":"<v>"}}`. `<id>` and `<n>` are digits; `agent_name` is left out unless it is at most 255 characters of `A-Z a-z 0-9 space . _ : ( ) / + -`; `client` is left out unless the version is at most 40 characters of `A-Z a-z 0-9 . + -`.
 - **Never sent:** the tool input or output (the heartbeat is never handed either), hook output, task text, file contents or diffs.

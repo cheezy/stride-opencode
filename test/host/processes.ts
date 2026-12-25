@@ -129,7 +129,11 @@ export class ProcessTracker {
         if (running.length === 0) return;
         for (const p of running) signalQuietly(p.pid, signal);
         const until = Date.now() + this.graceMs;
-        while (this.scan().length > 0 && Date.now() < until) await sleep(50);
+        for (let left = this.scan(); left.length > 0 && Date.now() < until; left = this.scan()) {
+          // One of them may have started another between the look and the signal.
+          if (signal === "SIGKILL") for (const p of left) signalQuietly(p.pid, signal);
+          await sleep(50);
+        }
       }
     } catch (error) {
       // Without ps only the groups that we started or last saw are known.

@@ -142,8 +142,8 @@ export function buildStaleWarning(installed: Version, latest: Version): string {
     `${VERSION_NOTICE_PREFIX}: this session runs ${PLUGIN_PACKAGE_NAME} ${have}, ` +
     `but release v${want} is out. To update, set the plugin entry in opencode.json ` +
     `to "github:cheezy/stride-opencode#v${want}" (or drop the stale copy from ` +
-    `OpenCode's cache) and restart OpenCode, then copy skills/ and agents/ again ` +
-    `from v${want}. An install held at an older #v pin on purpose sees this once per run.`
+    `OpenCode's cache), copy skills/, agents/, commands/ and AGENTS.md again from ` +
+    `v${want}, then restart OpenCode. An install held at an older #v pin on purpose sees this once per run.`
   );
 }
 
