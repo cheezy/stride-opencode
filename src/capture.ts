@@ -17,40 +17,8 @@
  * missing, not in a repo, no commits to diff) so callers can treat this
  * strictly as "best-effort capture" — it never throws.
  */
-/**
- * Minimal structural view of Bun's tagged-template shell `$`.
- *
- * Captures only the surface this module uses — `.cwd()`/`.quiet()`/`.nothrow()`
- * chaining and the awaited `{stdout, stderr, exitCode}` result — so that both
- * Bun's global `$` (in tests) and the `@opencode-ai/plugin` context `$` (in
- * production) satisfy it structurally. We deliberately avoid the SDK's
- * `BunShell` type: it is not re-exported from `@opencode-ai/plugin`'s package
- * root, and Bun's own `$` type carries extra static members the plugin shell
- * lacks, so neither is assignable to the other. A minimal interface is the
- * only type both shells share. Interpolated expressions are limited to the
- * `string` and `string[]` forms this module actually passes (e.g. a git
- * argument list); widening beyond that would break assignability of the two
- * concrete `$` implementations.
- */
-interface ShellCommandOutput {
-  readonly stdout: Buffer;
-  readonly stderr: Buffer;
-  readonly exitCode: number;
-}
-
-interface ShellCommandPromise extends Promise<ShellCommandOutput> {
-  cwd(dir: string): ShellCommandPromise;
-  quiet(): ShellCommandPromise;
-  nothrow(): ShellCommandPromise;
-}
-
-type ShellHelper = (
-  strings: TemplateStringsArray,
-  ...expressions: (string | string[])[]
-) => ShellCommandPromise;
-
-// (W2150) The loop-state writer needs an atomic rename; Bun.write alone is
-// not atomic. These are the only node: imports in this module.
+// Only the loop-state record (W2150) uses node:fs directly, because it has
+// rules of its own; every other file and every git call goes through ./runtime.
 import {
   existsSync,
   lstatSync,
@@ -59,6 +27,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { readText, removeFile, runGit, writeText } from "./runtime";
 
 export interface ChangedFile {
   path: string;
@@ -68,6 +37,9 @@ export interface ChangedFile {
 export const TRUNC_MARKER = "[diff truncated at 500 lines]";
 export const BIN_PLACEHOLDER = "[binary file — no diff captured]";
 export const MAX_LINES = 500;
+
+/** Keeps the user's own colour, external diff and textconv settings out of the captured text. */
+const PLAIN_DIFF = ["--no-color", "--no-ext-diff", "--no-textconv"];
 
 /**
  * Filename of the persisted claim env cache (W1496; mirrors the role of
@@ -99,35 +71,38 @@ export interface AfterGoalStatus {
 /**
  * Capture the per-file diff snapshot.
  *
- * @param $ - Bun shell helper (from the plugin's `Plugin` context)
  * @param cwd - Project directory to run git commands in
  * @param base - Base ref to diff against (typically `TASK_BASE_REF`)
  * @returns JSON-serializable array of `{path, diff}` entries
  */
 export async function captureChangedFiles(
-  $: ShellHelper,
   cwd: string,
   base: string | undefined,
 ): Promise<ChangedFile[]> {
   // Resolve base ref — fall back to HEAD~1 if missing or unresolvable
-  const resolvedBase = await resolveBase($, cwd, base);
+  const resolvedBase = await resolveBase(cwd, base);
   if (resolvedBase === null) return [];
 
+  // Every list below uses -z, which gives each name as it is. Without it git
+  // quotes a name holding an accent or a tab, and the quoted text names no file
+  // (D278 in the shell hook).
   // Tracked: committed + staged + unstaged changes (Option D — no `..HEAD`)
-  const tracked = await runGit($, cwd, [
+  const tracked = await gitStdout(cwd, [
     "diff",
     "--name-only",
+    "-z",
     resolvedBase,
   ]);
   // Untracked: not covered by .gitignore
-  const untracked = await runGit($, cwd, [
+  const untracked = await gitStdout(cwd, [
     "ls-files",
     "--others",
     "--exclude-standard",
+    "-z",
   ]);
 
-  const trackedList = splitLines(tracked);
-  const untrackedSet = new Set(splitLines(untracked));
+  const trackedList = splitNames(tracked);
+  const untrackedSet = new Set(splitNames(untracked));
 
   // (D67) Exclude the hook's OWN root bookkeeping artifacts from the snapshot:
   // .stride-diff-upload-state, .stride-changed-files.json, and (W1496)
@@ -172,9 +147,10 @@ export async function captureChangedFiles(
   if (allPaths.length === 0) return [];
 
   // numstat for tracked changes — detects binaries via the `- -` marker
-  const numstat = await runGit($, cwd, [
+  const numstat = await gitStdout(cwd, [
     "diff",
     "--numstat",
+    "-z",
     resolvedBase,
   ]);
   const trackedBinaries = parseBinaryPaths(numstat);
@@ -187,12 +163,13 @@ export async function captureChangedFiles(
 
     if (isUntracked) {
       // Synthesize a new-file unified patch via `git diff --no-index /dev/null <file>`
-      // Exit code 1 is expected (files differ); --no-color guards against
-      // pager/color config bleeding in.
-      diffText = await runGit($, cwd, [
+      // Exit code 1 is expected (files differ). The `--` keeps a name that
+      // starts with a dash a name: as an option, --output=x would empty x.
+      diffText = await gitStdout(cwd, [
         "diff",
         "--no-index",
-        "--no-color",
+        ...PLAIN_DIFF,
+        "--",
         "/dev/null",
         file,
       ]);
@@ -210,7 +187,15 @@ export async function captureChangedFiles(
       diffText = BIN_PLACEHOLDER;
     } else if (!isUntracked) {
       // Tracked: working-tree diff vs base (committed + staged + unstaged)
-      diffText = await runGit($, cwd, ["diff", resolvedBase, "--", file]);
+      // --literal-pathspecs: `[id].tsx` is that file, not every file it matches.
+      diffText = await gitStdout(cwd, [
+        "--literal-pathspecs",
+        "diff",
+        ...PLAIN_DIFF,
+        resolvedBase,
+        "--",
+        file,
+      ]);
     }
 
     diffText = truncateDiff(diffText);
@@ -221,15 +206,14 @@ export async function captureChangedFiles(
 }
 
 async function resolveBase(
-  $: ShellHelper,
   cwd: string,
   base: string | undefined,
 ): Promise<string | null> {
   if (base) {
-    const ok = await verifyRef($, cwd, base);
+    const ok = await verifyRef(cwd, base);
     if (ok) return base;
   }
-  const headBack = await verifyRef($, cwd, "HEAD~1");
+  const headBack = await verifyRef(cwd, "HEAD~1");
   return headBack ? "HEAD~1" : null;
 }
 
@@ -257,23 +241,22 @@ async function resolveBase(
  * Returns the base ref to use (or `undefined` when there is nothing usable).
  */
 export async function resolveSnapshotBase(
-  $: ShellHelper,
   cwd: string,
   base: string | undefined,
   trusted: boolean,
 ): Promise<string | undefined> {
-  if (!(await verifyRef($, cwd, "HEAD"))) return base;
+  if (!(await verifyRef(cwd, "HEAD"))) return base;
 
   // Resolve the origin default branch → its merge-base with HEAD is the branch point.
   let remoteHead = (
-    await runGit($, cwd, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+    await gitStdout(cwd, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
   ).trim();
   if (remoteHead.startsWith("refs/remotes/")) {
     remoteHead = remoteHead.slice("refs/remotes/".length);
   }
   if (!remoteHead) {
     for (const cand of ["origin/main", "origin/master"]) {
-      if (await verifyRef($, cwd, cand)) {
+      if (await verifyRef(cwd, cand)) {
         remoteHead = cand;
         break;
       }
@@ -281,22 +264,22 @@ export async function resolveSnapshotBase(
   }
   if (!remoteHead) return base;
   const branchPoint = (
-    await runGit($, cwd, ["merge-base", "HEAD", remoteHead])
+    await gitStdout(cwd, ["merge-base", "HEAD", remoteHead])
   ).trim();
   if (!branchPoint) return base;
 
   let reason = "";
   const baseSha = base
-    ? (await runGit($, cwd, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`])).trim()
+    ? (await gitStdout(cwd, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`])).trim()
     : "";
   if (!base || !baseSha) {
     reason = "empty or unresolvable";
-  } else if (!(await isAncestor($, cwd, baseSha, "HEAD"))) {
+  } else if (!(await isAncestor(cwd, baseSha, "HEAD"))) {
     reason = "not an ancestor of HEAD";
   } else if (
     !trusted &&
     baseSha !== branchPoint &&
-    (await isAncestor($, cwd, baseSha, branchPoint))
+    (await isAncestor(cwd, baseSha, branchPoint))
   ) {
     reason =
       "older than the task branch point, so the diff would span commits pulled from origin";
@@ -314,64 +297,37 @@ export async function resolveSnapshotBase(
  * to) B. Any git failure (missing ref, not a repo) is treated as "not an
  * ancestor".
  */
-async function isAncestor(
-  $: ShellHelper,
-  cwd: string,
-  a: string,
-  b: string,
-): Promise<boolean> {
-  try {
-    const result = await $`git merge-base --is-ancestor ${a} ${b}`
-      .cwd(cwd)
-      .quiet()
-      .nothrow();
-    return result.exitCode === 0;
-  } catch {
-    return false;
-  }
+async function isAncestor(cwd: string, a: string, b: string): Promise<boolean> {
+  return (await runGit(cwd, ["merge-base", "--is-ancestor", a, b])).exitCode === 0;
 }
 
-async function verifyRef(
-  $: ShellHelper,
-  cwd: string,
-  ref: string,
-): Promise<boolean> {
-  try {
-    await $`git rev-parse --verify ${ref}`.cwd(cwd).quiet();
-    return true;
-  } catch {
-    return false;
-  }
+async function verifyRef(cwd: string, ref: string): Promise<boolean> {
+  return (await runGit(cwd, ["rev-parse", "--verify", ref])).exitCode === 0;
 }
 
-async function runGit(
-  $: ShellHelper,
-  cwd: string,
-  args: string[],
-): Promise<string> {
-  try {
-    const result = await $`git ${args}`.cwd(cwd).quiet().nothrow();
-    return result.stdout.toString();
-  } catch {
-    return "";
-  }
+/**
+ * Git's stdout whatever its exit code: `diff --no-index` exits 1 when the
+ * files differ. "" when git could not start.
+ */
+async function gitStdout(cwd: string, args: string[]): Promise<string> {
+  return (await runGit(cwd, args)).stdout;
 }
 
-function splitLines(text: string): string[] {
-  return text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
+/** The names in git's -z output, each ended by a NUL. */
+function splitNames(text: string): string[] {
+  return text.split("\0").filter((name) => name.length > 0);
 }
 
 function parseBinaryPaths(numstat: string): Set<string> {
   const out = new Set<string>();
-  for (const line of numstat.split("\n")) {
-    // Format: "added\tdeleted\tpath" — binary files emit "- - <path>"
-    const cols = line.split("\t");
-    if (cols.length >= 3 && cols[0] === "-" && cols[1] === "-") {
-      out.add(cols.slice(2).join("\t"));
-    }
+  const tokens = numstat.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    // "added\tdeleted\tpath", with "-" for both counts of a binary file. A
+    // rename leaves the path empty and adds two tokens, the old and new names.
+    const [added, deleted, ...path] = tokens[i].split("\t");
+    let name = path.join("\t");
+    if (path.length > 0 && name === "") name = tokens[(i += 2)] ?? "";
+    if (name && added === "-" && deleted === "-") out.add(name);
   }
   return out;
 }
@@ -422,13 +378,8 @@ const AUTH_URL_RE = /https?:\/\/[A-Za-z0-9._:/-]+/;
  * absent or unreadable. Best-effort — never throws.
  */
 async function readAuthFileLines(projectDir: string): Promise<string[] | null> {
-  try {
-    const file = Bun.file(`${projectDir}/${AUTH_FILE}`);
-    if (!(await file.exists())) return null;
-    return (await file.text()).split("\n");
-  } catch {
-    return null;
-  }
+  const text = await readText(`${projectDir}/${AUTH_FILE}`);
+  return text === null ? null : text.split("\n");
 }
 
 /**
@@ -554,12 +505,9 @@ export async function putChangedFiles(
         `stride-hook: changed_files upload failed (HTTP ${resp.status}) for task ${taskId}`,
       );
     } else if (snapshotPath) {
-      // (W2997) 2xx: the server has the diff — drop the local copy.
-      try {
-        rmSync(snapshotPath, { force: true });
-      } catch {
-        // best-effort: a leftover snapshot is gitignored and cleared at claim
-      }
+      // (W2997) 2xx: the server has the diff — drop the local copy. Best-effort:
+      // a leftover snapshot is gitignored and cleared at claim.
+      await removeFile(snapshotPath);
     }
     return resp.status;
   } catch {
@@ -669,6 +617,20 @@ export async function getAfterGoalStatus(
 }
 
 /**
+ * Write one of the hook's own state files, `name` being its path from the
+ * project root. The text is staged under `.stride/` even for a file in the
+ * root: captureChangedFiles skips that folder whole, but root files only by
+ * exact name, so a half-written copy left there would be uploaded as task
+ * output. Rejects when the file could not be written.
+ */
+export function writeStateFile(projectDir: string, name: string, text: string): Promise<void> {
+  return writeText(`${projectDir}/${name}`, text, `${projectDir}/.stride`);
+}
+
+/** The diff-upload outcome's file, in the project root. */
+const DIFF_UPLOAD_STATE_FILE = ".stride-diff-upload-state";
+
+/**
  * (W1094) Record the outcome of a changed_files PUT attempt so the
  * before_review self-heal can verify it on a fresh budget. Writes ONLY the
  * task id, HTTP code, and (D142) the trust-guard-resolved snapshot base —
@@ -685,8 +647,9 @@ export async function recordDiffUploadState(
 ): Promise<void> {
   try {
     const baseLine = base ? `base=${base}\n` : "";
-    await Bun.write(
-      `${projectDir}/.stride-diff-upload-state`,
+    await writeStateFile(
+      projectDir,
+      DIFF_UPLOAD_STATE_FILE,
       `task_id=${taskId}\nhttp_code=${httpCode}\n${baseLine}`,
     );
   } catch {
@@ -706,16 +669,9 @@ export async function recordDiffUploadState(
 export async function markDiffUploadUnresolved(
   projectDir: string,
 ): Promise<void> {
-  const path = `${projectDir}/.stride-diff-upload-state`;
   try {
-    let existing = "";
-    try {
-      const file = Bun.file(path);
-      if (await file.exists()) existing = await file.text();
-    } catch {
-      existing = "";
-    }
-    await Bun.write(path, `${existing}unresolved=yes\n`);
+    const existing = (await readText(`${projectDir}/${DIFF_UPLOAD_STATE_FILE}`)) ?? "";
+    await writeStateFile(projectDir, DIFF_UPLOAD_STATE_FILE, `${existing}unresolved=yes\n`);
   } catch {
     // best-effort — never block on a failed state write
   }
@@ -730,26 +686,21 @@ export async function markDiffUploadUnresolved(
 export async function readDiffUploadState(
   projectDir: string,
 ): Promise<{ taskId: string; httpCode: string; base?: string } | null> {
-  try {
-    const file = Bun.file(`${projectDir}/.stride-diff-upload-state`);
-    if (!(await file.exists())) return null;
-    const text = await file.text();
-    let taskId = "";
-    let httpCode = "";
-    let base: string | undefined;
-    for (const line of text.split("\n")) {
-      const eq = line.indexOf("=");
-      if (eq === -1) continue;
-      const key = line.slice(0, eq);
-      const value = line.slice(eq + 1).trim();
-      if (key === "task_id" && !taskId) taskId = value;
-      else if (key === "http_code" && !httpCode) httpCode = value;
-      else if (key === "base" && base === undefined) base = value;
-    }
-    return { taskId, httpCode, base };
-  } catch {
-    return null;
+  const text = await readText(`${projectDir}/${DIFF_UPLOAD_STATE_FILE}`);
+  if (text === null) return null;
+  let taskId = "";
+  let httpCode = "";
+  let base: string | undefined;
+  for (const line of text.split("\n")) {
+    const eq = line.indexOf("=");
+    if (eq === -1) continue;
+    const key = line.slice(0, eq);
+    const value = line.slice(eq + 1).trim();
+    if (key === "task_id" && !taskId) taskId = value;
+    else if (key === "http_code" && !httpCode) httpCode = value;
+    else if (key === "base" && base === undefined) base = value;
   }
+  return { taskId, httpCode, base };
 }
 
 /**
@@ -764,10 +715,7 @@ export async function writeEnvCache(
   env: Record<string, string>,
 ): Promise<void> {
   try {
-    await Bun.write(
-      `${projectDir}/${ENV_CACHE_FILE}`,
-      JSON.stringify(env, null, 2) + "\n",
-    );
+    await writeStateFile(projectDir, ENV_CACHE_FILE, JSON.stringify(env, null, 2) + "\n");
   } catch {
     // best-effort — never block on a failed state write
   }
@@ -783,9 +731,9 @@ export async function readEnvCache(
   projectDir: string,
 ): Promise<Record<string, string>> {
   try {
-    const file = Bun.file(`${projectDir}/${ENV_CACHE_FILE}`);
-    if (!(await file.exists())) return {};
-    const parsed: unknown = JSON.parse(await file.text());
+    const text = await readText(`${projectDir}/${ENV_CACHE_FILE}`);
+    if (text === null) return {};
+    const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return {};
     }
@@ -804,11 +752,7 @@ export async function readEnvCache(
  * counterpart to writeEnvCache. Missing file is the expected path.
  */
 export async function clearEnvCache(projectDir: string): Promise<void> {
-  try {
-    await Bun.file(`${projectDir}/${ENV_CACHE_FILE}`).unlink();
-  } catch {
-    // File didn't exist — that's the expected path
-  }
+  await removeFile(`${projectDir}/${ENV_CACHE_FILE}`);
 }
 
 /**
@@ -854,8 +798,8 @@ export function completedAtNow(now: Date = new Date()): string {
 }
 
 /**
- * (W2150) Atomic and never fatal — the mechanics of write_loop_state. Bun.write
- * alone is NOT atomic (a reader can see a half-file), so the payload is staged
+ * (W2150) Atomic and never fatal — the mechanics of write_loop_state. A plain
+ * write is NOT atomic (a reader can see a half-file), so the payload is staged
  * on a temp path inside the destination `.stride/` directory and renamed into
  * place same-filesystem. Best-effort: every failure path cleans up the temp and
  * returns false; a completion never fails because this did.
@@ -898,9 +842,9 @@ export async function writeLoopState(
         completed_at: record.completed_at,
         session_id: record.session_id,
       }) + "\n";
-    // Created 0600 rather than written-then-chmod'd: staging with Bun.write
-    // and relaxing the mode afterwards leaves the payload world-readable for
-    // the window in between, and a failed chmod would rename a 0644 file into
+    // Created 0600 rather than written-then-chmod'd: staging without a mode
+    // and narrowing it afterwards leaves the payload world-readable for the
+    // window in between, and a failed chmod would rename a 0644 file into
     // place. Matches the Pi twin, which passes the mode at creation time.
     writeFileSync(tmp, json, { encoding: "utf-8", mode: 0o600 });
     renameSync(tmp, dest);
@@ -936,12 +880,8 @@ export async function writeLoopState(
 export async function readLoopState(
   projectDir: string,
 ): Promise<LoopStateRecord | null> {
-  let text: string;
-  try {
-    text = await Bun.file(`${projectDir}/${LOOP_STATE_FILE}`).text();
-  } catch {
-    return null;
-  }
+  const text = await readText(`${projectDir}/${LOOP_STATE_FILE}`);
+  if (text === null) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -971,11 +911,7 @@ export async function readLoopState(
  */
 export async function clearLoopState(projectDir: string): Promise<void> {
   const dest = `${projectDir}/${LOOP_STATE_FILE}`;
-  try {
-    await Bun.file(dest).unlink();
-  } catch {
-    // File didn't exist — that's the expected path
-  }
+  await removeFile(dest);
   try {
     if (existsSync(dest)) {
       process.stderr.write(
@@ -993,7 +929,7 @@ export async function clearLoopState(projectDir: string): Promise<void> {
  * {@link CANONICAL_RESPONSE_FILE}), the twin of the bash hook's
  * `capture_canonical_response`. The harness truncates the tool stdout the hook
  * would otherwise parse, so after_goal detection reads this untruncated file
- * first. `Bun.write` creates the missing `.stride/` parent directory. Accepts an
+ * first. The write creates the missing `.stride/` parent directory. Accepts an
  * arbitrary JSON-serializable payload; best-effort — a failed write never blocks
  * the caller.
  */
@@ -1002,10 +938,7 @@ export async function writeCanonicalResponse(
   response: unknown,
 ): Promise<void> {
   try {
-    await Bun.write(
-      `${projectDir}/${CANONICAL_RESPONSE_FILE}`,
-      JSON.stringify(response) + "\n",
-    );
+    await writeStateFile(projectDir, CANONICAL_RESPONSE_FILE, JSON.stringify(response) + "\n");
   } catch {
     // best-effort — never block on a failed capture write
   }
@@ -1023,9 +956,8 @@ export async function readCanonicalResponse(
   projectDir: string,
 ): Promise<unknown | null> {
   try {
-    const file = Bun.file(`${projectDir}/${CANONICAL_RESPONSE_FILE}`);
-    if (!(await file.exists())) return null;
-    return JSON.parse(await file.text());
+    const text = await readText(`${projectDir}/${CANONICAL_RESPONSE_FILE}`);
+    return text === null ? null : JSON.parse(text);
   } catch {
     return null;
   }

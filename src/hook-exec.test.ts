@@ -176,6 +176,40 @@ describe("executeHookCommands — timeout enforcement", () => {
   });
 });
 
+describe("executeHookCommands — a command that cannot start (W3380)", () => {
+  const failed = (cwd: string, env: Record<string, string>) =>
+    executeHookCommands("before_doing", ["echo one", "echo two"], { cwd, env, budgetMs: 5000 });
+  const expected = {
+    status: "failed",
+    exit_code: 1,
+    timed_out: false,
+    commands_completed: [],
+    commands_remaining: ["echo two"],
+    failed_command: "echo one",
+    stdout: "",
+  };
+
+  it("a deleted working folder fails the section", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "stride-oc-gone-"));
+    rmSync(dir, { recursive: true });
+    const result = await failed(dir, { PATH: process.env.PATH ?? "" });
+    expect(result).toMatchObject(expected);
+    expect(result.stderr).not.toBe("");
+  });
+
+  it("a missing sh fails the section", async () => {
+    const path = process.env.PATH;
+    process.env.PATH = "/nowhere";
+    try {
+      const result = await failed(tmpdir(), { PATH: "/nowhere" });
+      expect(result).toMatchObject(expected);
+      expect(result.stderr).not.toBe("");
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+});
+
 // --- W3253: the heartbeat between section commands ---
 
 describe("executeHookCommands — beforeCommand (W3253)", () => {

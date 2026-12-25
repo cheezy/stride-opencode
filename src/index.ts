@@ -32,7 +32,9 @@ import {
   writeLoopState,
   loopStateSafe,
   completedAtNow,
+  writeStateFile,
 } from "./capture";
+import { readText, removeFile, runGit } from "./runtime";
 import { writeTaskFile, removeTaskFile } from "./task-file";
 import { downloadAttachments, removeAttachments } from "./attachments";
 import {
@@ -650,8 +652,11 @@ export function claimHookEnv(
 
 // --- Plugin export ---
 
+/** The captured diff, in the project root until its upload succeeds. */
+const SNAPSHOT_FILE = ".stride-changed-files.json";
+
 export const StridePlugin: Plugin = async (input) => {
-  const { directory, worktree, $ } = input;
+  const { directory, worktree } = input;
   // (W2152) The SDK client, used only by the advisory continuation. Absent in
   // the test suite's `as never` instantiations, so every use is guarded.
   const { client } = input as unknown as {
@@ -785,7 +790,7 @@ export const StridePlugin: Plugin = async (input) => {
       // never fatal
     }
   }
-  const snapshotPath = `${projectDir}/.stride-changed-files.json`;
+  const snapshotPath = `${projectDir}/${SNAPSHOT_FILE}`;
   // (D142) The trust-guard judgment for the snapshot base is resolved ONCE per
   // task window and memoized. The early after_doing capture (before the section
   // commands run) sees the pre-push origin refs, so it is authoritative for the
@@ -797,16 +802,8 @@ export const StridePlugin: Plugin = async (input) => {
 
   // Capture git HEAD as TASK_BASE_REF so finalize_after_doing has an anchor.
   async function captureBaseRef(): Promise<string | undefined> {
-    try {
-      const result = await $`git rev-parse HEAD`
-        .cwd(projectDir)
-        .quiet()
-        .nothrow();
-      const rev = result.stdout.toString().trim();
-      return rev || undefined;
-    } catch {
-      return undefined;
-    }
+    const { stdout } = await runGit(projectDir, ["rev-parse", "HEAD"]);
+    return stdout.trim() || undefined;
   }
 
   // (D142) Run the base through the trust guard once per task window and
@@ -814,7 +811,6 @@ export const StridePlugin: Plugin = async (input) => {
   async function resolvedSnapshotBase(): Promise<string | undefined> {
     if (!snapBaseResolvedDone) {
       snapBaseResolved = await resolveSnapshotBase(
-        $,
         projectDir,
         envCache.TASK_BASE_REF,
         envCache.TASK_BASE_REF_TRUSTED === "1",
@@ -862,11 +858,7 @@ export const StridePlugin: Plugin = async (input) => {
   // Remove a stale .stride-changed-files.json from a prior task so the new
   // task's after_doing capture starts from a clean slate.
   async function clearStaleSnapshot(): Promise<void> {
-    try {
-      await Bun.file(snapshotPath).unlink();
-    } catch {
-      // File didn't exist — that's the expected path
-    }
+    await removeFile(snapshotPath);
   }
 
   // (W1094) Remove a stale .stride-diff-upload-state from a prior task — a
@@ -874,11 +866,7 @@ export const StridePlugin: Plugin = async (input) => {
   // self-heal retry.
   const uploadStatePath = `${projectDir}/.stride-diff-upload-state`;
   async function clearDiffUploadState(): Promise<void> {
-    try {
-      await Bun.file(uploadStatePath).unlink();
-    } catch {
-      // File didn't exist — that's the expected path
-    }
+    await removeFile(uploadStatePath);
   }
 
   // (W1496) Lazily rehydrate the env cache from disk after a plugin restart.
@@ -916,8 +904,8 @@ export const StridePlugin: Plugin = async (input) => {
     const snapBase = await resolvedSnapshotBase();
     let snapshot: { path: string; diff: string }[] = [];
     try {
-      snapshot = await captureChangedFiles($, projectDir, snapBase);
-      await Bun.write(snapshotPath, JSON.stringify(snapshot, null, 2) + "\n");
+      snapshot = await captureChangedFiles(projectDir, snapBase);
+      await writeStateFile(projectDir, SNAPSHOT_FILE, JSON.stringify(snapshot, null, 2) + "\n");
     } catch {
       // Best-effort — never throw from the capture path
     }
@@ -994,7 +982,6 @@ export const StridePlugin: Plugin = async (input) => {
       state && state.taskId === taskId && state.base !== undefined
         ? state.base
         : await resolveSnapshotBase(
-            $,
             projectDir,
             envCache.TASK_BASE_REF,
             envCache.TASK_BASE_REF_TRUSTED === "1",
@@ -1002,8 +989,8 @@ export const StridePlugin: Plugin = async (input) => {
     // Re-capture against the resolved base ref and re-PUT.
     let snapshot: { path: string; diff: string }[] = [];
     try {
-      snapshot = await captureChangedFiles($, projectDir, snapBase);
-      await Bun.write(snapshotPath, JSON.stringify(snapshot, null, 2) + "\n");
+      snapshot = await captureChangedFiles(projectDir, snapBase);
+      await writeStateFile(projectDir, SNAPSHOT_FILE, JSON.stringify(snapshot, null, 2) + "\n");
     } catch {
       // Best-effort — never throw from the capture path
     }
@@ -1034,16 +1021,7 @@ export const StridePlugin: Plugin = async (input) => {
   }
 
   async function readStrideMd(): Promise<string | null> {
-    const path = `${projectDir}/.stride.md`;
-    try {
-      const file = Bun.file(path);
-      if (await file.exists()) {
-        return await file.text();
-      }
-    } catch {
-      // File not found or unreadable
-    }
-    return null;
+    return readText(`${projectDir}/.stride.md`);
   }
 
   async function executeCommands(

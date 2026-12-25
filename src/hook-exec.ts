@@ -1,4 +1,5 @@
 import type { HookName } from "./parser";
+import { runHookCommand, TIMEOUT_EXIT_CODE, type HookCommandResult } from "./runtime";
 
 // --- Hook execution with per-hook time budgets (W1495) ---
 //
@@ -21,8 +22,7 @@ export const HOOK_TIMEOUTS_MS: Readonly<Record<HookName, number>> = {
 /** TERM → KILL grace period, mirroring the bash watchdog. */
 export const KILL_GRACE_MS = 2_000;
 
-/** GNU timeout convention, shared with stride-hook.sh (W1454). */
-export const TIMEOUT_EXIT_CODE = 124;
+export { TIMEOUT_EXIT_CODE };
 
 export function resolveHookTimeoutMs(
   hookName: HookName,
@@ -88,76 +88,6 @@ function notifyBeforeCommand(opts: ExecOptions, index: number): void {
   }
 }
 
-interface CommandRunResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  timedOut: boolean;
-}
-
-async function runCommandWithBudget(
-  cmd: string,
-  opts: {
-    cwd: string;
-    env: Record<string, string>;
-    timeoutMs: number;
-    killGraceMs: number;
-  },
-): Promise<CommandRunResult> {
-  // detached puts sh in its own process group (setsid), so the group kill
-  // below reaps grandchildren too — a hung `mix test` must not orphan a BEAM.
-  const proc = Bun.spawn(["sh", "-c", cmd], {
-    cwd: opts.cwd,
-    env: opts.env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    detached: true,
-  });
-
-  // Start reads BEFORE awaiting exit — a child blocked writing to a full
-  // unread pipe would never exit, and these reads are also what preserve
-  // partial output produced before a timeout kill.
-  const stdoutP = new Response(proc.stdout).text();
-  const stderrP = new Response(proc.stderr).text();
-
-  let timedOut = false;
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
-  const killGroup = (sig: "SIGTERM" | "SIGKILL") => {
-    try {
-      // Negative pid = POSIX process-group kill (whole tree).
-      process.kill(-proc.pid, sig);
-    } catch {
-      try {
-        proc.kill(sig);
-      } catch {
-        // Process already gone
-      }
-    }
-  };
-  const termTimer = setTimeout(() => {
-    // Guard the exit-vs-timer race: a command finishing exactly at the
-    // deadline must not be mislabeled as timed out.
-    if (proc.exitCode === null && proc.signalCode === null) {
-      timedOut = true;
-      killGroup("SIGTERM");
-      killTimer = setTimeout(() => killGroup("SIGKILL"), opts.killGraceMs);
-    }
-  }, opts.timeoutMs);
-
-  try {
-    await proc.exited;
-  } finally {
-    clearTimeout(termTimer);
-    if (killTimer) clearTimeout(killTimer);
-  }
-
-  const [stdout, stderr] = await Promise.all([stdoutP, stderrP]);
-  // Killed-by-signal leaves exitCode null; timeout reports 124 by convention.
-  const exitCode = timedOut ? TIMEOUT_EXIT_CODE : (proc.exitCode ?? 1);
-  return { exitCode, stdout, stderr, timedOut };
-}
-
 export async function executeHookCommands(
   hookName: HookName,
   commands: string[],
@@ -174,7 +104,7 @@ export async function executeHookCommands(
     notifyBeforeCommand(opts, i);
     const remaining = opts.budgetMs - (now() - startTime);
 
-    let res: CommandRunResult;
+    let res: HookCommandResult;
     if (remaining <= 0) {
       // Section budget already spent — bash parity: fail with 124 without
       // ever spawning the command.
@@ -186,7 +116,7 @@ export async function executeHookCommands(
       };
     } else {
       try {
-        res = await runCommandWithBudget(cmd, {
+        res = await runHookCommand(cmd, {
           cwd: opts.cwd,
           env: opts.env,
           timeoutMs: remaining,

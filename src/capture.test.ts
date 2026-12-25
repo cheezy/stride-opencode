@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   chmodSync,
+  watch,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,6 +35,10 @@ import {
   LOOP_STATE_FILE,
   writeLoopState,
   clearLoopState,
+  readLoopState,
+  writeStateFile,
+  ENV_CACHE_FILE,
+  AUTH_FILE,
   loopStateSafe,
   completedAtNow,
   PUT_TIMEOUT_MS,
@@ -71,7 +76,7 @@ describe("captureChangedFiles — degraded paths", () => {
   it("returns [] for a non-git directory", async () => {
     const dir = mkdtempSync(join(tmpdir(), "stride-capture-nonrepo-"));
     try {
-      const result = await captureChangedFiles($, dir, "");
+      const result = await captureChangedFiles(dir, "");
       expect(result).toEqual([]);
     } finally {
       cleanup(dir);
@@ -81,7 +86,7 @@ describe("captureChangedFiles — degraded paths", () => {
   it("returns [] when no files differ between base and working tree", async () => {
     const { dir, base } = await initRepo();
     try {
-      const result = await captureChangedFiles($, dir, base);
+      const result = await captureChangedFiles(dir, base);
       expect(result).toEqual([]);
     } finally {
       cleanup(dir);
@@ -103,7 +108,7 @@ describe("captureChangedFiles — Option D semantic", () => {
   it("captures a modified-but-uncommitted tracked file", async () => {
     writeFileSync(join(repo.dir, "a.txt"), "v2-uncommitted\n");
 
-    const result = await captureChangedFiles($, repo.dir, repo.base);
+    const result = await captureChangedFiles(repo.dir, repo.base);
 
     const entry = result.find((e) => e.path === "a.txt");
     expect(entry).toBeDefined();
@@ -115,7 +120,7 @@ describe("captureChangedFiles — Option D semantic", () => {
     writeFileSync(join(repo.dir, "a.txt"), "v2-staged\n");
     await $`git add a.txt`.cwd(repo.dir).quiet();
 
-    const result = await captureChangedFiles($, repo.dir, repo.base);
+    const result = await captureChangedFiles(repo.dir, repo.base);
 
     const entry = result.find((e) => e.path === "a.txt");
     expect(entry).toBeDefined();
@@ -125,7 +130,7 @@ describe("captureChangedFiles — Option D semantic", () => {
   it("captures an untracked new file as a synthesized new-file patch", async () => {
     writeFileSync(join(repo.dir, "new.txt"), "line one\nline two\n");
 
-    const result = await captureChangedFiles($, repo.dir, repo.base);
+    const result = await captureChangedFiles(repo.dir, repo.base);
 
     const entry = result.find((e) => e.path === "new.txt");
     expect(entry).toBeDefined();
@@ -137,7 +142,7 @@ describe("captureChangedFiles — Option D semantic", () => {
     // Bytes with NUL — git --no-index treats as binary
     Bun.write(join(repo.dir, "new.bin"), new Uint8Array([0, 1, 2, 0, 3, 4, 0]));
 
-    const result = await captureChangedFiles($, repo.dir, repo.base);
+    const result = await captureChangedFiles(repo.dir, repo.base);
 
     const entry = result.find((e) => e.path === "new.bin");
     expect(entry).toBeDefined();
@@ -153,7 +158,7 @@ describe("captureChangedFiles — Option D semantic", () => {
     await $`git add a.txt`.cwd(repo.dir).quiet();
     await $`git commit -q -m "v2 binary"`.cwd(repo.dir).quiet();
 
-    const result = await captureChangedFiles($, repo.dir, repo.base);
+    const result = await captureChangedFiles(repo.dir, repo.base);
 
     const entry = result.find((e) => e.path === "a.txt");
     expect(entry).toBeDefined();
@@ -168,7 +173,7 @@ describe("captureChangedFiles — Option D semantic", () => {
     // …then modify the same path further without committing
     writeFileSync(join(repo.dir, "a.txt"), "v3-uncommitted-on-top\n");
 
-    const result = await captureChangedFiles($, repo.dir, repo.base);
+    const result = await captureChangedFiles(repo.dir, repo.base);
 
     const entries = result.filter((e) => e.path === "a.txt");
     expect(entries.length).toBe(1);
@@ -193,7 +198,7 @@ describe("captureChangedFiles — truncation", () => {
     const lines = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
     writeFileSync(join(repo.dir, "a.txt"), lines + "\n");
 
-    const result = await captureChangedFiles($, repo.dir, repo.base);
+    const result = await captureChangedFiles(repo.dir, repo.base);
 
     const entry = result.find((e) => e.path === "a.txt");
     expect(entry).toBeDefined();
@@ -205,7 +210,7 @@ describe("captureChangedFiles — truncation", () => {
     const lines = Array.from({ length: 750 }, (_, i) => `line ${i}`).join("\n");
     writeFileSync(join(repo.dir, "a.txt"), lines + "\n");
 
-    const result = await captureChangedFiles($, repo.dir, repo.base);
+    const result = await captureChangedFiles(repo.dir, repo.base);
 
     const entry = result.find((e) => e.path === "a.txt");
     expect(entry).toBeDefined();
@@ -224,7 +229,7 @@ describe("captureChangedFiles — base ref fallback", () => {
       await $`git add a.txt`.cwd(dir).quiet();
       await $`git commit -q -m "v2"`.cwd(dir).quiet();
 
-      const result = await captureChangedFiles($, dir, "");
+      const result = await captureChangedFiles(dir, "");
 
       const entry = result.find((e) => e.path === "a.txt");
       expect(entry).toBeDefined();
@@ -245,7 +250,7 @@ describe("captureChangedFiles — base ref fallback", () => {
       await $`git commit -q -m "only"`.cwd(dir).quiet();
       // No HEAD~1 — only one commit on this branch
 
-      const result = await captureChangedFiles($, dir, "");
+      const result = await captureChangedFiles(dir, "");
 
       expect(result).toEqual([]);
     } finally {
@@ -262,7 +267,7 @@ describe("captureChangedFiles — D67 root-artifact exclusion", () => {
       writeFileSync(join(dir, ".stride-diff-upload-state"), "task_id=42\nhttp_code=200\n");
       writeFileSync(join(dir, ".stride-changed-files.json"), "[]\n");
       writeFileSync(join(dir, ".stride-env-cache"), '{"TASK_ID":"42"}\n');
-      const result = await captureChangedFiles($, dir, base);
+      const result = await captureChangedFiles(dir, base);
       const paths = result.map((f) => f.path);
       expect(paths).toContain("a.txt");
       expect(paths).not.toContain(".stride-diff-upload-state");
@@ -284,7 +289,7 @@ describe("captureChangedFiles — D67 root-artifact exclusion", () => {
       writeFileSync(join(dir, "a.txt"), "v2\n");
       await $`git add -A`.cwd(dir).quiet();
       await $`git commit -q -m "v2"`.cwd(dir).quiet();
-      const result = await captureChangedFiles($, dir, base);
+      const result = await captureChangedFiles(dir, base);
       const paths = result.map((f) => f.path);
       expect(paths).toContain("a.txt");
       expect(paths).not.toContain(".stride-diff-upload-state");
@@ -300,7 +305,7 @@ describe("captureChangedFiles — D67 root-artifact exclusion", () => {
       writeFileSync(join(dir, "sub", ".stride-diff-upload-state"), "user data\n");
       writeFileSync(join(dir, "sub", ".stride-changed-files.json"), "user snapshot\n");
       writeFileSync(join(dir, "sub", ".stride-env-cache"), "user cache\n");
-      const result = await captureChangedFiles($, dir, base);
+      const result = await captureChangedFiles(dir, base);
       const paths = result.map((f) => f.path);
       expect(paths).toContain("sub/.stride-diff-upload-state");
       expect(paths).toContain("sub/.stride-changed-files.json");
@@ -315,7 +320,7 @@ describe("captureChangedFiles — D67 root-artifact exclusion", () => {
     try {
       writeFileSync(join(dir, ".stride-diff-upload-state"), "task_id=9\nhttp_code=200\n");
       writeFileSync(join(dir, ".stride-changed-files.json"), "[]\n");
-      const result = await captureChangedFiles($, dir, base);
+      const result = await captureChangedFiles(dir, base);
       expect(result).toEqual([]);
     } finally {
       cleanup(dir);
@@ -1061,7 +1066,7 @@ describe("writeCanonicalResponse / readCanonicalResponse (W1636)", () => {
     try {
       const payload = { data: { identifier: "W1636", hooks: [{ name: "after_goal" }] } };
       await writeCanonicalResponse(dir, payload);
-      // Bun.write auto-creates the missing .stride/ parent directory.
+      // The write creates the missing .stride/ parent directory.
       expect(existsSync(join(dir, CANONICAL_RESPONSE_FILE))).toBe(true);
       expect(await readCanonicalResponse(dir)).toEqual(payload);
     } finally {
@@ -1095,7 +1100,7 @@ describe("writeCanonicalResponse / readCanonicalResponse (W1636)", () => {
       // Two working-tree changes: a real edit and the canonical capture.
       writeFileSync(join(dir, "a.txt"), "v2\n");
       await writeCanonicalResponse(dir, { data: { identifier: "W1636" } });
-      const files = await captureChangedFiles($ as never, dir, base);
+      const files = await captureChangedFiles(dir, base);
       const paths = files.map((f) => f.path);
       expect(paths).toContain("a.txt");
       expect(paths).not.toContain(CANONICAL_RESPONSE_FILE);
@@ -1225,7 +1230,7 @@ describe("resolveSnapshotBase — D142 trust guard", () => {
     try {
       // prePull is an ancestor of HEAD (so a plain is-ancestor check would trust
       // it — the exact D132 stale base) but predates the branch point.
-      const result = await resolveSnapshotBase($, cloneA, prePull, false);
+      const result = await resolveSnapshotBase(cloneA, prePull, false);
       expect(result).toBe(branchPoint);
     } finally {
       cleanup(root);
@@ -1238,7 +1243,7 @@ describe("resolveSnapshotBase — D142 trust guard", () => {
       // A base this claim's post-before_doing capture wrote (trusted) is the
       // branch point by construction — origin advancing past it must not trigger
       // a recompute (push-before-complete workflows stay safe).
-      const result = await resolveSnapshotBase($, cloneA, prePull, true);
+      const result = await resolveSnapshotBase(cloneA, prePull, true);
       expect(result).toBe(prePull);
     } finally {
       cleanup(root);
@@ -1248,7 +1253,7 @@ describe("resolveSnapshotBase — D142 trust guard", () => {
   it("passes a base equal to the branch point through unchanged", async () => {
     const { root, cloneA, branchPoint } = await crossPullRepo();
     try {
-      const result = await resolveSnapshotBase($, cloneA, branchPoint, false);
+      const result = await resolveSnapshotBase(cloneA, branchPoint, false);
       expect(result).toBe(branchPoint);
     } finally {
       cleanup(root);
@@ -1258,7 +1263,7 @@ describe("resolveSnapshotBase — D142 trust guard", () => {
   it("recomputes an empty base to the branch point", async () => {
     const { root, cloneA, branchPoint } = await crossPullRepo();
     try {
-      const result = await resolveSnapshotBase($, cloneA, undefined, false);
+      const result = await resolveSnapshotBase(cloneA, undefined, false);
       expect(result).toBe(branchPoint);
     } finally {
       cleanup(root);
@@ -1269,7 +1274,6 @@ describe("resolveSnapshotBase — D142 trust guard", () => {
     const { root, cloneA, branchPoint } = await crossPullRepo();
     try {
       const result = await resolveSnapshotBase(
-        $,
         cloneA,
         "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
         false,
@@ -1293,7 +1297,7 @@ describe("resolveSnapshotBase — D142 trust guard", () => {
         .stdout.toString()
         .trim();
       await $`git -C ${cloneA} checkout -q main`.quiet();
-      const result = await resolveSnapshotBase($, cloneA, sideCommit, false);
+      const result = await resolveSnapshotBase(cloneA, sideCommit, false);
       expect(result).toBe(branchPoint);
     } finally {
       cleanup(root);
@@ -1307,7 +1311,7 @@ describe("resolveSnapshotBase — D142 trust guard", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     console.error = (...args: any[]) => lines.push(args.join(" "));
     try {
-      await resolveSnapshotBase($, cloneA, prePull, false);
+      await resolveSnapshotBase(cloneA, prePull, false);
       expect(
         lines.some((l) => l.includes("recomputed the snapshot base")),
       ).toBe(true);
@@ -1324,7 +1328,7 @@ describe("resolveSnapshotBase — D142 trust guard", () => {
     const { dir } = await initRepo();
     try {
       const bogus = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
-      const result = await resolveSnapshotBase($, dir, bogus, false);
+      const result = await resolveSnapshotBase(dir, bogus, false);
       expect(result).toBe(bogus);
     } finally {
       cleanup(dir);
@@ -1334,7 +1338,7 @@ describe("resolveSnapshotBase — D142 trust guard", () => {
   it("passes the base through unchanged in a non-git directory", async () => {
     const dir = mkdtempSync(join(tmpdir(), "stride-snapbase-nonrepo-"));
     try {
-      const result = await resolveSnapshotBase($, dir, "somebase", false);
+      const result = await resolveSnapshotBase(dir, "somebase", false);
       expect(result).toBe("somebase");
     } finally {
       cleanup(dir);
@@ -1498,7 +1502,7 @@ describe("writeLoopState / clearLoopState (W2150)", () => {
       // An orphan staging file, as a killed process would leave behind. It is
       // covered by the .stride/ PREFIX skip, not by an exact-match entry.
       writeFileSync(join(dir, ".stride", "loop-state.999.123.abcdef.tmp"), "{}\n");
-      const files = await captureChangedFiles($ as never, dir, base);
+      const files = await captureChangedFiles(dir, base);
       const paths = files.map((f) => f.path);
       expect(paths).toContain("a.txt");
       expect(paths).not.toContain(LOOP_STATE_FILE);
@@ -1545,5 +1549,286 @@ describe("writeLoopState / clearLoopState (W2150)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("capture — git and file access through runtime.ts (W3380)", () => {
+  const BINARY = Buffer.from([0, 1, 2, 3, 0, 255]);
+  let dir: string;
+  let base: string;
+
+  /** Git settings that change a diff's text are pinned, so the user's own config cannot. */
+  async function pinnedRepo(): Promise<void> {
+    dir = mkdtempSync(join(tmpdir(), "stride-capture-golden-"));
+    await $`git init -q`.cwd(dir).quiet();
+    for (const [key, value] of [
+      ["user.email", "test@test.local"],
+      ["user.name", "Test"],
+      ["commit.gpgsign", "false"],
+      ["core.abbrev", "7"],
+      ["core.autocrlf", "false"],
+      ["core.fileMode", "true"],
+      ["core.quotePath", "true"],
+      ["diff.noprefix", "false"],
+      ["diff.mnemonicPrefix", "false"],
+      ["diff.algorithm", "myers"],
+      ["diff.renames", "true"],
+      ["color.ui", "false"],
+    ]) {
+      await $`git config ${key} ${value}`.cwd(dir).quiet();
+    }
+  }
+
+  async function commitAll(message: string): Promise<string> {
+    await $`git add -A`.cwd(dir).quiet();
+    await $`git commit -q -m ${message}`.cwd(dir).quiet();
+    return (await $`git rev-parse HEAD`.cwd(dir).quiet()).stdout.toString().trim();
+  }
+
+  beforeEach(pinnedRepo);
+  afterEach(() => cleanup(dir));
+
+  // The expected entries were written by the version that ran git through Bun's $.
+  it("capture: a real temporary repository gives the same diff entries as before the change", async () => {
+    for (const name of ["committed.txt", "deleted.txt", "modified.txt", "staged.txt", "with space.txt"]) {
+      writeFileSync(join(dir, name), `${name} one\n`);
+    }
+    writeFileSync(join(dir, "tracked.bin"), BINARY);
+    base = await commitAll("base");
+
+    writeFileSync(join(dir, "committed.txt"), "committed.txt two\n");
+    await commitAll("work");
+    writeFileSync(join(dir, "staged.txt"), "staged.txt two\n");
+    await $`git add staged.txt`.cwd(dir).quiet();
+    writeFileSync(join(dir, "modified.txt"), "modified.txt two\n");
+    writeFileSync(join(dir, "with space.txt"), "with space.txt two\n");
+    writeFileSync(join(dir, "tracked.bin"), Buffer.concat([BINARY, BINARY]));
+    rmSync(join(dir, "deleted.txt"));
+    writeFileSync(join(dir, "new file.txt"), "new\nno newline at the end");
+    writeFileSync(join(dir, "new.bin"), BINARY);
+
+    const edited = (name: string, index: string, tab = "") => ({
+      path: name,
+      diff:
+        `diff --git a/${name} b/${name}\nindex ${index} 100644\n--- a/${name}${tab}\n+++ b/${name}${tab}\n` +
+        `@@ -1 +1 @@\n-${name} one\n+${name} two\n`,
+    });
+    expect(await captureChangedFiles(dir, base)).toEqual([
+      edited("committed.txt", "2ce5aa1..ebd46d8"),
+      {
+        path: "deleted.txt",
+        diff:
+          "diff --git a/deleted.txt b/deleted.txt\ndeleted file mode 100644\nindex 7798536..0000000\n" +
+          "--- a/deleted.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-deleted.txt one\n",
+      },
+      edited("modified.txt", "546917d..7f0b0de"),
+      edited("staged.txt", "f1538ac..2d9989f"),
+      { path: "tracked.bin", diff: BIN_PLACEHOLDER },
+      edited("with space.txt", "599278f..abe72ac", "\t"),
+      {
+        path: "new file.txt",
+        diff:
+          "diff --git a/new file.txt b/new file.txt\nnew file mode 100644\nindex 0000000..339ac27\n" +
+          "--- /dev/null\n+++ b/new file.txt\t\n@@ -0,0 +1,2 @@\n+new\n+no newline at the end\n" +
+          "\\ No newline at end of file\n",
+      },
+      { path: "new.bin", diff: BIN_PLACEHOLDER },
+    ]);
+  });
+
+  it("a deletion, a binary deletion and a mode change are each captured alone", async () => {
+    writeFileSync(join(dir, "text"), "one\n");
+    writeFileSync(join(dir, "binary"), BINARY);
+    writeFileSync(join(dir, "script"), "one\n");
+    chmodSync(join(dir, "script"), 0o644);
+    base = await commitAll("base");
+    const alone = async (change: () => void) => {
+      change();
+      const files = await captureChangedFiles(dir, base);
+      await $`git checkout -q -- .`.cwd(dir).quiet();
+      return files;
+    };
+    expect(await alone(() => rmSync(join(dir, "text")))).toEqual([
+      { path: "text", diff: expect.stringContaining("deleted file mode 100644") },
+    ]);
+    expect(await alone(() => rmSync(join(dir, "binary")))).toEqual([{ path: "binary", diff: BIN_PLACEHOLDER }]);
+    expect(await alone(() => chmodSync(join(dir, "script"), 0o755))).toEqual([
+      { path: "script", diff: "diff --git a/script b/script\nold mode 100644\nnew mode 100755\n" },
+    ]);
+  });
+
+  it("file names with a space, a quote or a semicolon each give their own diff", async () => {
+    const names = ["a b.txt", "a'b.txt", "a;touch pwned.txt", "$(touch pwned).txt", "*.txt", "-n.txt"];
+    writeFileSync(join(dir, "other.txt"), "other\n");
+    await commitAll("empty");
+    for (const name of names) writeFileSync(join(dir, name), "one\n");
+
+    const untracked = await captureChangedFiles(dir, "HEAD");
+    expect(untracked.map((f) => f.path).sort()).toEqual([...names].sort());
+    for (const file of untracked) expect(file.diff.match(/^\+one$/gm)).toHaveLength(1);
+
+    base = await commitAll("names");
+    for (const name of names) writeFileSync(join(dir, name), "two\n");
+    const tracked = await captureChangedFiles(dir, base);
+    expect(tracked.map((f) => f.path).sort()).toEqual([...names].sort());
+    for (const file of tracked) expect(file.diff.match(/^\+two$/gm)).toHaveLength(1);
+    expect(existsSync(join(dir, "pwned"))).toBe(false);
+  });
+
+  it("file names git would quote, trim or read as a pattern keep their name and diff", async () => {
+    const names = ["caf\u00e9.txt", "\u65e5\u672c.txt", 'a"b.txt', "a\\b.txt", "a\tb.txt", "a\nb.txt", " lead", "trail ", ":colon", "[ab].txt", "a.txt"];
+    writeFileSync(join(dir, "other"), "other\n");
+    await commitAll("empty");
+    for (const name of names) writeFileSync(join(dir, name), "one\n");
+    const untracked = await captureChangedFiles(dir, "HEAD");
+    base = await commitAll("names");
+    for (const name of names) writeFileSync(join(dir, name), "two\n");
+    const tracked = await captureChangedFiles(dir, base);
+    for (const [files, line] of [[untracked, /^\+one$/gm], [tracked, /^\+two$/gm]] as const) {
+      expect(files.map((f) => f.path).sort()).toEqual([...names].sort());
+      for (const file of files) expect(file.diff.match(line)).toHaveLength(1);
+    }
+  });
+
+  it("a new file named like a git option empties no other file", async () => {
+    writeFileSync(join(dir, "victim"), "kept\n");
+    base = await commitAll("base");
+    writeFileSync(join(dir, "--output=victim"), "one\n");
+    const files = await captureChangedFiles(dir, base);
+    expect(files).toEqual([{ path: "--output=victim", diff: expect.stringContaining("+one") }]);
+    expect(readFileSync(join(dir, "victim"), "utf8")).toBe("kept\n");
+  });
+
+  it("a binary file is a placeholder under an accented name and after a rename", async () => {
+    const big = Buffer.concat(Array(50).fill(BINARY));
+    writeFileSync(join(dir, "\u00e9.bin"), big);
+    writeFileSync(join(dir, "old.bin"), big.subarray(1));
+    writeFileSync(join(dir, "text"), "one\n");
+    base = await commitAll("base");
+    writeFileSync(join(dir, "\u00e9.bin"), Buffer.concat([big, BINARY]));
+    writeFileSync(join(dir, "text"), "two\n");
+    await $`git mv old.bin new.bin`.cwd(dir).quiet();
+    writeFileSync(join(dir, "new.bin"), Buffer.concat([big.subarray(1), Buffer.from([7])]));
+    const files = Object.fromEntries((await captureChangedFiles(dir, base)).map((f) => [f.path, f.diff]));
+    expect(files).toEqual({
+      "\u00e9.bin": BIN_PLACEHOLDER,
+      "new.bin": BIN_PLACEHOLDER,
+      text: expect.stringContaining("+two"),
+    });
+  });
+
+  it("the user's colour and external diff settings do not change a diff", async () => {
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    writeFileSync(join(dir, ".gitattributes"), "a.txt diff=shout\n");
+    base = await commitAll("base");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    writeFileSync(join(dir, "new.txt"), "new\n");
+    const plain = await captureChangedFiles(dir, base);
+    expect(plain.map((f) => f.path)).toEqual(["a.txt", "new.txt"]);
+    for (const [key, value] of [["color.ui", "always"], ["color.diff", "always"], ["diff.external", "/usr/bin/true"], ["diff.shout.textconv", "tr a-z A-Z <"]]) {
+      await $`git config ${key} ${value}`.cwd(dir).quiet();
+      expect(await captureChangedFiles(dir, base)).toEqual(plain);
+    }
+  });
+
+  it("a base ref that holds a command is only a bad ref", async () => {
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    await commitAll("one");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    await commitAll("two");
+    for (const bad of ["HEAD; touch pwned", "$(touch pwned)", "`touch pwned`"]) {
+      const files = await captureChangedFiles(dir, bad);
+      expect(files.map((f) => f.path)).toEqual(["a.txt"]); // the HEAD~1 fallback
+      expect(await resolveSnapshotBase(dir, bad, false)).toBe(bad); // no origin to judge by
+    }
+    expect(existsSync(join(dir, "pwned"))).toBe(false);
+  });
+
+  it("with no git installed the capture is empty and the base is unchanged", async () => {
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    base = await commitAll("base");
+    writeFileSync(join(dir, "a.txt"), "two\n");
+    const path = process.env.PATH;
+    process.env.PATH = join(dir, "no-programs");
+    try {
+      expect(await captureChangedFiles(dir, base)).toEqual([]);
+      expect(await resolveSnapshotBase(dir, base, false)).toBe(base);
+      expect(await resolveSnapshotBase(dir, undefined, false)).toBeUndefined();
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+
+  it("in a deleted folder the capture is empty and no reader throws", async () => {
+    cleanup(dir);
+    expect(await captureChangedFiles(dir, "HEAD")).toEqual([]);
+    expect(await resolveSnapshotBase(dir, "abc", false)).toBe("abc");
+    expect(await readDiffUploadState(dir)).toBeNull();
+    expect(await readEnvCache(dir)).toEqual({});
+    expect(await readCanonicalResponse(dir)).toBeNull();
+    expect(await readLoopState(dir)).toBeNull();
+    await clearEnvCache(dir);
+    await clearLoopState(dir);
+  });
+
+  it("a new file of several megabytes on one line is captured whole", async () => {
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    base = await commitAll("base");
+    const line = "x".repeat(3 * 1024 * 1024);
+    writeFileSync(join(dir, "big.txt"), `${line}\n`);
+    const [file] = await captureChangedFiles(dir, base);
+    expect(file.path).toBe("big.txt");
+    expect(file.diff.endsWith(`\n+${line}\n`)).toBe(true);
+  });
+
+  it("a diff of several megabytes on many lines is cut at the line limit", async () => {
+    writeFileSync(join(dir, "big.txt"), "one\n");
+    base = await commitAll("base");
+    writeFileSync(join(dir, "big.txt"), "0123456789abcdef\n".repeat(200_000));
+    const [file] = await captureChangedFiles(dir, base);
+    const lines = file.diff.split("\n");
+    expect(lines).toHaveLength(MAX_LINES);
+    expect(lines.at(-1)).toBe(TRUNC_MARKER);
+  });
+
+  it("an empty state file is a record with nothing in it, not a missing one", async () => {
+    writeFileSync(join(dir, ".stride-diff-upload-state"), "");
+    expect(await readDiffUploadState(dir)).toEqual({ taskId: "", httpCode: "", base: undefined });
+  });
+
+  it("a byte order mark does not hide the auth file's URL or spoil the env cache", async () => {
+    writeFileSync(join(dir, AUTH_FILE), "\ufeff- **API URL:** `http://localhost:1`\n");
+    writeFileSync(join(dir, ENV_CACHE_FILE), '\ufeff{"TASK_ID":"42"}\n');
+    expect(await resolveStrideApiUrl(dir, "")).toBe("http://localhost:1");
+    expect(await readEnvCache(dir)).toEqual({ TASK_ID: "42" });
+  });
+
+  it("the state writers leave no temporary file, and one left by a killed process is not uploaded", async () => {
+    writeFileSync(join(dir, "a.txt"), "one\n");
+    base = await commitAll("base");
+    await writeEnvCache(dir, { TASK_ID: "42" });
+    await recordDiffUploadState(dir, "42", 500);
+    await markDiffUploadUnresolved(dir);
+    await writeCanonicalResponse(dir, {});
+    await writeStateFile(dir, ".stride-changed-files.json", "[]\n");
+    expect(readdirSync(dir).sort()).toEqual(
+      [".git", ".stride", ".stride-changed-files.json", ".stride-diff-upload-state", ENV_CACHE_FILE, "a.txt"].sort(),
+    );
+    expect(readdirSync(join(dir, ".stride"))).toEqual([".last-api-response.json"]);
+    writeFileSync(join(dir, ".stride", "write.1.2.tmp"), "half");
+    expect(await captureChangedFiles(dir, base)).toEqual([]);
+  });
+
+  it("a state file is staged in .stride/, never beside itself", async () => {
+    // A temporary file in the root would be uploaded as task output.
+    const seen = new Set<string>();
+    const watcher = watch(dir, (_event, name) => void (name && seen.add(name)));
+    try {
+      for (let i = 0; i < 20; i++) await writeEnvCache(dir, { TASK_ID: String(i) });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    } finally {
+      watcher.close();
+    }
+    expect([...seen].filter((name) => name.includes(".tmp"))).toEqual([]);
   });
 });

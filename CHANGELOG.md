@@ -34,11 +34,16 @@ The audit also found **zero** GitHub releases without a matching tag, so the rec
 - `after_doing` commands get `HOOK_NAME`, as the other four sections do (D520).
 - A completion that printed nothing is no longer reported as an unparsable response (D520). OpenCode sends the text `(no output)` for it.
 - A command that is not a string never runs a hook (D520). In the older nested shape a list holding a Stride URL was read as a command.
+- **A timed-out hook command ends even when one of its child processes ignores TERM** (W3380). When TERM ended the shell but not the child, the plugin dropped the KILL that follows and waited until the child ended by itself.
+- **The captured diffs no longer lose files with unusual names** (W3380). A changed file with an accent, a tab or a quote in its name was sent as a quoted name that does not exist, with an empty diff. A name with a space at either end was sent without the space, also with an empty diff. A new file whose name starts with `-` had an empty diff, because git read the name as an option, and one named `--output=<file>` could have made git empty that file. A tracked file such as `[id].tsx` also got the diffs of other files its name matches as a pattern, and a renamed binary file got git's text instead of the placeholder.
+- Three git settings of the user no longer change the captured diffs (W3380): `color.ui=always` put colour codes in them, `diff.external` emptied them, and a `textconv` filter replaced the text.
 
 ### Changed
 
 - `package.json` has an `exports` map, so `opencode-stride` gives only the plugin object (D520). The helpers that 1.5.0 made importable from it (`gateSkillActivation`, `gateToolCall` and the two skill lists) no longer are; a program that needs one can import `src/index.ts` from a clone by path.
 - The hook tests take their payloads from `src/fixtures/v1-payloads.ts`, which copies what OpenCode V1 sends and names the source files and tag, v1.19.6 (D520). They had used a shape OpenCode never sends. The fixtures are not in the published package.
+- The new `src/runtime.ts` runs git and the hooks, and reads and writes the files that went through Bun until now, with Node's own modules (W3380). The plugin no longer needs the `$` shell that OpenCode V1 passes to a plugin and V2 does not. Apart from the fixes above, the diffs, the time budgets and the hook results are as before. In `src/index.ts`, `captureChangedFiles` and `resolveSnapshotBase` no longer take `$` as their first argument.
+- `.stride-env-cache`, `.stride-changed-files.json`, `.stride-diff-upload-state` and `.stride/.last-api-response.json` are replaced whole, so nothing reads a half-written one (W3380). The new text is staged in `.stride/`, which is now also created for these files. Where nothing can be staged there, the file is written in place, as before.
 
 ## [1.52.1] - 2026-12-24
 

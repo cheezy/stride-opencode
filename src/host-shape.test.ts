@@ -2,7 +2,7 @@
 // ./fixtures/v1-payloads, which names the OpenCode source files and tag they
 // were copied from.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { V1_IDS, v1After, v1Before, v1BeforeArgs, v1PluginInput } from "./fixtures/v1-payloads";
@@ -329,5 +329,62 @@ describe("the hooks server() returns, on V1 payloads", () => {
     hooks = await (plugin as { server: Server }).server(v1PluginInput(join(dir, "sub"), dir));
     await claim();
     expect(ran()).toBe("before_doing W42:\n");
+  });
+
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(["git", "-c", "commit.gpgsign=false", ...args], { cwd: dir });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    return result.stdout.toString().trim();
+  };
+
+  it("server(): with no $ from the host it records the base ref and sends the diff", async () => {
+    git("init", "-q");
+    git("config", "user.email", "test@test.local");
+    git("config", "user.name", "Test");
+    writeFileSync(join(dir, "work.txt"), "one\n");
+    git("add", "work.txt");
+    git("commit", "-q", "-m", "one");
+    writeFileSync(join(dir, ".stride_auth.md"), "- **API URL:** `http://localhost:1`\n- **API Token:** `test`\n");
+
+    const { $: _shell, ...withoutShell } = v1PluginInput(dir);
+    const { default: plugin } = await entryModule(packageJson().main);
+    hooks = await (plugin as { server: Server }).server(withoutShell);
+    const reply = JSON.parse(claimReply);
+    reply.data.needs_review = true;
+    reply.hook.env.TASK_NEEDS_REVIEW = "true";
+    await hooks["tool.execute.after"](...v1After(CLAIM, JSON.stringify(reply)));
+    const cache = JSON.parse(readFileSync(join(dir, ".stride-env-cache"), "utf8"));
+    expect(cache.TASK_BASE_REF).toBe(git("rev-parse", "HEAD"));
+
+    writeFileSync(join(dir, "work.txt"), "two\n");
+    const realFetch = globalThis.fetch;
+    const sent: string[] = [];
+    globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+      sent.push(String(init?.body ?? "null"));
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      await hooks["tool.execute.before"](...v1Before(COMPLETE));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    const upload = sent.map((body) => JSON.parse(body)?.changed_files?.data).find(Boolean) ?? "";
+    const files = JSON.parse(Buffer.from(upload, "base64").toString("utf8")) as { path: string; diff: string }[];
+    expect(files.find((file) => file.path === "work.txt")?.diff).toContain("+two");
+  });
+
+  it("server(): with no git installed a claim still runs before_doing", async () => {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    symlinkSync("/bin/sh", join(bin, "sh"));
+    const path = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      await claim();
+    } finally {
+      process.env.PATH = path;
+    }
+    expect(ran()).toBe("before_doing W42:\n");
+    expect(JSON.parse(readFileSync(join(dir, ".stride-env-cache"), "utf8")).TASK_BASE_REF).toBeUndefined();
   });
 });
