@@ -24,6 +24,22 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+### Fixed
+
+- **OpenCode loads a module with one export** (D520). `package.json` now names `src/plugin.ts`, whose only export is the `{ id: "stride", server }` object, as `main` and as the `./server` export. 1.52.1 gave `src/index.ts` the same object but left its helper exports in the module OpenCode loads. An `opencode.json` that names `src/index.ts` by path still works.
+- **The hooks run in a folder that is not a git repository** (D520). OpenCode V1 gives `/` as the worktree there, so the plugin looked for `/.stride.md` and ran nothing. It now uses the session's own folder.
+- **The agent hears of a failing `before_doing`, `before_review` or `after_review`, and gets the `after_goal` result** (D520). They went to the plugin's own stdout and stderr, which OpenCode does not show the agent. The same JSON is now also added to the tool result's text. A section that passes, other than `after_goal`, adds nothing.
+- `after_doing` commands get `HOOK_NAME`, as the other four sections do (D520).
+- A completion that printed nothing is no longer reported as an unparsable response (D520). OpenCode sends the text `(no output)` for it.
+- A command that is not a string never runs a hook (D520). In the older nested shape a list holding a Stride URL was read as a command.
+
+### Changed
+
+- `package.json` has an `exports` map, so `opencode-stride` gives only the plugin object (D520). The helpers that 1.5.0 made importable from it (`gateSkillActivation`, `gateToolCall` and the two skill lists) no longer are; a program that needs one can import `src/index.ts` from a clone by path.
+- The hook tests take their payloads from `src/fixtures/v1-payloads.ts`, which copies what OpenCode V1 sends and names the source files and tag, v1.19.6 (D520). They had used a shape OpenCode never sends. The fixtures are not in the published package.
+
 ## [1.52.1] - 2026-12-24
 
 ### Fixed

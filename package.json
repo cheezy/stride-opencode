@@ -2,8 +2,12 @@
   "name": "opencode-stride",
   "version": "1.52.1",
   "description": "Stride task lifecycle skills and agents for OpenCode: claiming, completing, creating tasks and goals",
-  "main": "src/index.ts",
-  "module": "src/index.ts",
+  "main": "src/plugin.ts",
+  "module": "src/plugin.ts",
+  "exports": {
+    ".": "./src/plugin.ts",
+    "./server": "./src/plugin.ts"
+  },
   "type": "module",
   "scripts": {
     "test": "bun test",
@@ -42,6 +46,7 @@
   "files": [
     "src/**/*.ts",
     "!src/**/*.test.ts",
+    "!src/fixtures/**",
     "skills/",
     "agents/",
     "commands/",

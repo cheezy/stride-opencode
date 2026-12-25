@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { $ } from "bun";
 
+import { v1After } from "./fixtures/v1-payloads";
 import {
   LATEST_RELEASE_URL,
   VERSION_CHECK_ENV,
@@ -278,7 +279,7 @@ describe("carrier helpers", () => {
       "curl https://example.test/api/agent/onboarding",
     ]) {
       expect(isStrideApiCall({ tool: "bash", args: { command } })).toBe(true);
-      expect(isStrideApiCall({ input: { command } })).toBe(true);
+      expect(isStrideApiCall(v1After(command, "")[0])).toBe(true);
     }
     for (const command of ["ls -la", "bun test", "curl https://example.test/api/tasksforce"]) {
       expect(isStrideApiCall({ tool: "bash", args: { command } })).toBe(false);

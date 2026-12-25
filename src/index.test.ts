@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { $ } from "bun";
+import { v1After, v1Before } from "./fixtures/v1-payloads";
 import { ADVISORY_COUNTER_FILE } from "./advisory-continuation";
 import {
   parseStrideMd,
@@ -739,12 +740,12 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     try {
       const hooks = await instantiate(dir);
       // Claim populates envCache (TASK_ID=42) + TASK_BASE_REF.
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       putCalls = [];
       // Empty after_doing section → finalizeAfterDoing runs on the no-commands
       // path (no executeCommands), writing the snapshot, PUTting it, recording.
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+      await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       // (W2997) The 2xx PUT deleted the local snapshot; the PUT body carries it.
       expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(false);
       expect(putCalls.length).toBe(1);
@@ -760,7 +761,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       putCalls = [];
       writeFileSync(
         join(dir, ".stride.md"),
@@ -769,7 +770,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       // The before-handler throws to block completion on a failed gate.
       let threw = false;
       try {
-        await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+        await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       } catch {
         threw = true;
       }
@@ -789,9 +790,9 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       putCalls = []; // ignore any claim-path activity
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(putCalls.length).toBe(1);
       const state = readFileSync(join(dir, ".stride-diff-upload-state"), "utf8");
       expect(state).toMatch(/^task_id=42\nhttp_code=200\nbase=[0-9a-f]{40}\n$/);
@@ -804,10 +805,10 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       writeFileSync(join(dir, ".stride-diff-upload-state"), "task_id=42\nhttp_code=200\n");
       putCalls = [];
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(putCalls.length).toBe(0);
     } finally {
       cleanup(dir);
@@ -818,10 +819,10 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       writeFileSync(join(dir, ".stride-diff-upload-state"), "task_id=41\nhttp_code=200\n");
       putCalls = [];
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(putCalls.length).toBe(1);
       const state = readFileSync(join(dir, ".stride-diff-upload-state"), "utf8");
       expect(state).toMatch(/^task_id=42\nhttp_code=200\nbase=[0-9a-f]{40}\n$/);
@@ -834,10 +835,10 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       writeFileSync(join(dir, ".stride-diff-upload-state"), "task_id=42\nhttp_code=503\n");
       putCalls = [];
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(putCalls.length).toBe(1);
     } finally {
       cleanup(dir);
@@ -849,7 +850,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     try {
       const hooks = await instantiate(dir);
       writeFileSync(join(dir, ".stride-diff-upload-state"), "task_id=41\nhttp_code=200\n");
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       expect(existsSync(join(dir, ".stride-diff-upload-state"))).toBe(false);
     } finally {
       cleanup(dir);
@@ -867,10 +868,10 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, STALE_CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, STALE_CLAIM_RESPONSE));
       putCalls = [];
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+      await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
       expect(putCalls[0]).not.toContain("/api/tasks/41/");
@@ -885,11 +886,11 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, STALE_CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, STALE_CLAIM_RESPONSE));
       putCalls = []; // ignore any claim-path activity
       // No healthy state on record → before_review self-heals; the re-PUT must
       // target the URL id 42, not the stale env id 41.
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
       expect(putCalls[0]).not.toContain("/api/tasks/41/");
@@ -910,10 +911,10 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, STALE_CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, STALE_CLAIM_RESPONSE));
       putCalls = [];
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await hooks["tool.execute.before"]({ input: { command: IDENTIFIER_COMPLETE_CMD } });
+      await hooks["tool.execute.before"](...v1Before(IDENTIFIER_COMPLETE_CMD));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/W42/changed_files");
       expect(putCalls[0]).not.toContain("/api/tasks/41/");
@@ -928,9 +929,9 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, STALE_CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, STALE_CLAIM_RESPONSE));
       putCalls = [];
-      await hooks["tool.execute.after"]({ input: { command: IDENTIFIER_COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(IDENTIFIER_COMPLETE_CMD, ""));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/W42/changed_files");
       expect(putCalls[0]).not.toContain("/api/tasks/41/");
@@ -947,7 +948,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       const hooks = await instantiate(dir);
       putCalls = [];
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await hooks["tool.execute.before"]({ input: { command: IDENTIFIER_COMPLETE_CMD } });
+      await hooks["tool.execute.before"](...v1Before(IDENTIFIER_COMPLETE_CMD));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/W42/changed_files");
     } finally {
@@ -965,14 +966,14 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     };
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       putCalls = [];
       nextStatus = 500; // force the before_review self-heal PUT to fail terminally
       // before_review runs on the tool.execute.after pass over the /complete
       // command; with no healthy state on record it self-heals, PUTs 500.
       let threw = false;
       try {
-        await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+        await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       } catch {
         threw = true;
       }
@@ -1005,10 +1006,10 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     };
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       putCalls = [];
       nextStatus = 200; // healthy upload
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(putCalls.length).toBe(1);
       const state = readFileSync(join(dir, ".stride-diff-upload-state"), "utf8");
       expect(state).toMatch(/^task_id=42\nhttp_code=200\nbase=[0-9a-f]{40}\n$/); // no unresolved marker
@@ -1023,17 +1024,17 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       // First self-heal fails terminally → marks unresolved.
       nextStatus = 500;
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(
         readFileSync(join(dir, ".stride-diff-upload-state"), "utf8"),
       ).toContain("unresolved=yes");
       // A later self-heal lands 2xx → recordDiffUploadState overwrites the whole
       // file, so the unresolved mark self-clears.
       nextStatus = 200;
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       const state = readFileSync(join(dir, ".stride-diff-upload-state"), "utf8");
       expect(state).toMatch(/^task_id=42\nhttp_code=200\nbase=[0-9a-f]{40}\n$/);
       expect(state).not.toContain("unresolved");
@@ -1046,14 +1047,14 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       writeFileSync(join(dir, ".stride-diff-upload-state"), "task_id=42\nhttp_code=200\n");
       // A .stride.md must exist (real usage always has one) so the after-handler
       // reaches the after_review cleanup rather than the no-.stride.md early
       // return. No after_review section ⇒ no commands run.
       writeFileSync(join(dir, ".stride.md"), "## before_doing\n\n```bash\necho hi\n```\n");
       const reviewCmd = "curl -X PATCH http://localhost/api/tasks/42/mark_reviewed";
-      await hooks["tool.execute.after"]({ input: { command: reviewCmd } }, "");
+      await hooks["tool.execute.after"](...v1After(reviewCmd, ""));
       expect(existsSync(join(dir, ".stride-diff-upload-state"))).toBe(false);
     } finally {
       cleanup(dir);
@@ -1105,10 +1106,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
         .trim();
       const hooks = await instantiate(cloneA);
       // Claim → runs the before_doing pull, then finalizeBeforeDoing (post-section).
-      await hooks["tool.execute.after"](
-        { input: { command: CLAIM_CMD } },
-        CLAIM_RESPONSE,
-      );
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       const postPull = (await $`git -C ${cloneA} rev-parse HEAD`.quiet())
         .stdout.toString()
         .trim();
@@ -1125,9 +1123,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       // Task work + complete: the snapshot must contain only clone A's file.
       writeFileSync(join(cloneA, "task.txt"), "task work\n");
       putCalls = [];
-      await hooks["tool.execute.before"]({
-        input: { command: COMPLETE_CMD },
-      });
+      await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       // (W2997) Read the last PUT body: a 2xx deletes the local snapshot.
       const snap = snapshotFromPutBody(putBodies[putBodies.length - 1]);
       const paths = snap.map((e) => e.path);
@@ -1177,9 +1173,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       );
       const hooks = await instantiate(work);
       putCalls = [];
-      await hooks["tool.execute.before"]({
-        input: { command: COMPLETE_CMD },
-      });
+      await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       // (W2997) Read the last PUT body: a 2xx deletes the local snapshot.
       const snap = snapshotFromPutBody(putBodies[putBodies.length - 1]);
       const paths = snap.map((e) => e.path);
@@ -1219,19 +1213,19 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       const dir = await initRepo();
       try {
         const hooks = await instantiate(dir);
-        await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(flag));
+        await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse(flag)));
         writeFileSync(join(dir, "tracked.txt"), "changed by the task\n");
         // A snapshot an earlier attempt left must be removed, not uploaded.
         writeFileSync(join(dir, SNAPSHOT), "[]\n");
         putCalls = [];
         writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-        await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+        await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
         expect(putCalls.length).toBe(0);
         expect(existsSync(join(dir, SNAPSHOT))).toBe(false);
         expect(existsSync(join(dir, UPLOAD_STATE))).toBe(false);
         // No state file is on record, which would otherwise read as a failed
         // upload — the self-heal must still send nothing.
-        await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+        await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
         expect(putCalls.length).toBe(0);
         expect(existsSync(join(dir, SNAPSHOT))).toBe(false);
         expect(existsSync(join(dir, UPLOAD_STATE))).toBe(false);
@@ -1250,12 +1244,12 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       const dir = await initRepo();
       try {
         const hooks = await instantiate(dir);
-        await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, response);
+        await hooks["tool.execute.after"](...v1After(CLAIM_CMD, response));
         writeFileSync(join(dir, "tracked.txt"), "changed by the task\n");
         putCalls = [];
         putBodies = [];
         writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-        await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+        await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
         expect(putCalls.length).toBe(1);
         expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
         const body = JSON.parse(putBodies[0]);
@@ -1274,18 +1268,18 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(true));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse(true)));
       writeFileSync(join(dir, "tracked.txt"), "changed by the task\n");
       putCalls = [];
       nextStatus = 500;
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+      await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       expect(putCalls.length).toBeGreaterThan(0);
       expect(existsSync(join(dir, SNAPSHOT))).toBe(true);
       // before_review self-heal: no healthy 2xx on record → re-PUT, now 2xx.
       putCalls = [];
       nextStatus = 200;
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(putCalls.length).toBe(1);
       expect(existsSync(join(dir, SNAPSHOT))).toBe(false);
     } finally {
@@ -1298,18 +1292,18 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     try {
       const hooks = await instantiate(dir);
       // The cache holds task 42's `false`; the /complete URL names task 77.
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(false));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse(false)));
       putCalls = [];
       const otherComplete =
         'curl -X PATCH http://localhost/api/tasks/77/complete -H "Authorization: Bearer tok"';
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await hooks["tool.execute.before"]({ input: { command: otherComplete } });
+      await hooks["tool.execute.before"](...v1Before(otherComplete));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/77/changed_files");
       // And the self-heal with no state for 77 on record is not silenced either.
       rmSync(join(dir, UPLOAD_STATE), { force: true });
       putCalls = [];
-      await hooks["tool.execute.after"]({ input: { command: otherComplete } }, "");
+      await hooks["tool.execute.after"](...v1After(otherComplete, ""));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/77/changed_files");
     } finally {
@@ -1321,13 +1315,13 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(false));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse(false)));
       putCalls = [];
       const identifierComplete =
         'curl -X PATCH http://localhost/api/tasks/W42/complete -H "Authorization: Bearer tok"';
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await hooks["tool.execute.before"]({ input: { command: identifierComplete } });
-      await hooks["tool.execute.after"]({ input: { command: identifierComplete } }, "");
+      await hooks["tool.execute.before"](...v1Before(identifierComplete));
+      await hooks["tool.execute.after"](...v1After(identifierComplete, ""));
       expect(putCalls.length).toBe(0);
       expect(existsSync(join(dir, SNAPSHOT))).toBe(false);
     } finally {
@@ -1339,7 +1333,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(false));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse(false)));
       putCalls = [];
       const completeResponse = JSON.stringify({
         data: { id: 42, identifier: "W42", status: "completed" },
@@ -1347,7 +1341,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
           { name: "before_review", env: { TASK_ID: "42", TASK_NEEDS_REVIEW: "true" } },
         ],
       });
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, completeResponse);
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, completeResponse));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
     } finally {
@@ -1408,9 +1402,7 @@ describe("StridePlugin — D65 passing-gate output → commands_output (off stde
       // stderr now that D65 folds it into commands_output instead.
       const hooks = await instantiate(dir);
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\npwd\n```\n");
-      await hooks["tool.execute.before"]({
-        input: { command: 'curl -X PATCH http://localhost/api/tasks/42/complete -H "Authorization: Bearer tok"' },
-      });
+      await hooks["tool.execute.before"](...v1Before('curl -X PATCH http://localhost/api/tasks/42/complete -H "Authorization: Bearer tok"'));
       expect(captured).not.toContain(dir);
     } finally {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1435,10 +1427,7 @@ describe("StridePlugin — D65 passing-gate output → commands_output (off stde
       const hooks = await instantiate(dir);
       writeFileSync(join(dir, ".stride.md"), "## after_goal\n\n```bash\npwd\n```\n");
       const response = JSON.stringify({ hooks: [{ name: "after_goal" }] });
-      await hooks["tool.execute.after"](
-        { input: { command: "curl -X PATCH http://localhost/api/tasks/42/complete" } },
-        response,
-      );
+      await hooks["tool.execute.after"](...v1After("curl -X PATCH http://localhost/api/tasks/42/complete", response));
       const line = stdoutCap.split("\n").find((l) => l.includes('"hook":"after_goal"'));
       expect(line).toBeDefined();
       const parsed = JSON.parse(line as string);
@@ -1467,10 +1456,7 @@ describe("StridePlugin — D65 passing-gate output → commands_output (off stde
       const hooks = await instantiate(dir);
       writeFileSync(join(dir, ".stride.md"), "## after_goal\n\n```bash\nfalse\n```\n");
       const response = JSON.stringify({ hooks: [{ name: "after_goal" }] });
-      await hooks["tool.execute.after"](
-        { input: { command: "curl -X PATCH http://localhost/api/tasks/42/complete" } },
-        response,
-      );
+      await hooks["tool.execute.after"](...v1After("curl -X PATCH http://localhost/api/tasks/42/complete", response));
       const line = stdoutCap.split("\n").find((l) => l.includes('"hook":"after_goal"'));
       expect(line).toBeDefined();
       const parsed = JSON.parse(line as string);
@@ -1548,7 +1534,7 @@ describe("StridePlugin — D95 sh -c command execution", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (process.stdout as any).write = (chunk: unknown) => { stdoutCap += String(chunk); return true; };
     try {
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, AFTER_GOAL_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, AFTER_GOAL_RESPONSE));
     } finally {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.stdout as any).write = origOut;
@@ -1626,10 +1612,7 @@ describe("StridePlugin — D95 sh -c command execution", () => {
       const claimResponse = JSON.stringify({
         data: { id: 42, identifier: "W42", title, status: "in_progress" },
       });
-      await hooks["tool.execute.after"](
-        { input: { command: "curl -X POST http://localhost/api/tasks/claim" } },
-        claimResponse,
-      );
+      await hooks["tool.execute.after"](...v1After("curl -X POST http://localhost/api/tasks/claim", claimResponse));
       const parsed = await runAfterGoal(dir, hooks, 'echo "title=$TASK_TITLE"');
       expect(parsed.status).toBe("success");
       expect(parsed.commands_output[0].stdout).toBe(`title=${title}\n`);
@@ -1696,7 +1679,7 @@ describe("StridePlugin — D95 sh -c command execution", () => {
       // into a single token). Now the gate passes. (W2997) The passing flow
       // reaches the capture and uploads it with a 2xx, which deletes the
       // local snapshot — so assert on the PUT, not the file.
-      await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+      await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       expect(putCalls.length).toBeGreaterThan(0);
       expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(false);
     } finally {
@@ -1768,12 +1751,12 @@ describe("StridePlugin — W1495 per-hook timeout enforcement", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir, { after_doing: 150 });
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       putCalls = [];
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\nsleep 5\n```\n");
       let message = "";
       try {
-        await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+        await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       } catch (err) {
         message = (err as Error).message;
       }
@@ -1806,10 +1789,7 @@ describe("StridePlugin — W1495 per-hook timeout enforcement", () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.stdout as any).write = (chunk: unknown) => { stdoutCap += String(chunk); return true; };
       try {
-        await hooks["tool.execute.after"](
-          { input: { command: COMPLETE_CMD } },
-          JSON.stringify({ hooks: [{ name: "after_goal" }] }),
-        );
+        await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, JSON.stringify({ hooks: [{ name: "after_goal" }] })));
       } finally {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (process.stdout as any).write = origOut;
@@ -1836,7 +1816,7 @@ describe("StridePlugin — W1495 per-hook timeout enforcement", () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.stderr as any).write = (chunk: unknown) => { stderrCap += String(chunk); return true; };
       try {
-        await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+        await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       } finally {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (process.stderr as any).write = origErr;
@@ -1912,7 +1892,7 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       const raw = readFileSync(join(dir, ".stride-env-cache"), "utf8");
       const cache = JSON.parse(raw);
       expect(cache.TASK_ID).toBe("42");
@@ -1929,7 +1909,7 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
     const dir = await initRepo();
     try {
       const instanceA = await instantiate(dir);
-      await instanceA["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await instanceA["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       // Two post-claim commits: a HEAD~1 fallback would only see b.txt, so
       // a.txt appearing in the snapshot proves TASK_BASE_REF was reloaded.
       writeFileSync(join(dir, "a.txt"), "post-claim a\n");
@@ -1942,7 +1922,7 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
       putCalls = [];
       const instanceB = await instantiate(dir); // restart: empty in-memory cache
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await instanceB["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+      await instanceB["tool.execute.before"](...v1Before(COMPLETE_CMD));
 
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
@@ -1962,10 +1942,10 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
     const dir = await initRepo();
     try {
       const instanceA = await instantiate(dir);
-      await instanceA["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await instanceA["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       putCalls = [];
       const instanceB = await instantiate(dir);
-      await instanceB["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await instanceB["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
     } finally {
@@ -1977,11 +1957,11 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       expect(existsSync(join(dir, ".stride-env-cache"))).toBe(true);
       writeFileSync(join(dir, ".stride.md"), "## before_doing\n\n```bash\necho hi\n```\n");
       const reviewCmd = "curl -X PATCH http://localhost/api/tasks/42/mark_reviewed";
-      await hooks["tool.execute.after"]({ input: { command: reviewCmd } }, "");
+      await hooks["tool.execute.after"](...v1After(reviewCmd, ""));
       expect(existsSync(join(dir, ".stride-env-cache"))).toBe(false);
       expect(existsSync(join(dir, ".stride-changed-files.json"))).toBe(false);
       expect(existsSync(join(dir, ".stride-diff-upload-state"))).toBe(false);
@@ -1998,7 +1978,7 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
         '{"TASK_ID":"41","TASK_DESCRIPTION":"old"}\n',
       );
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       const cache = JSON.parse(readFileSync(join(dir, ".stride-env-cache"), "utf8"));
       expect(cache.TASK_ID).toBe("42");
       expect("TASK_DESCRIPTION" in cache).toBe(false);
@@ -2013,7 +1993,7 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
       writeFileSync(join(dir, ".stride-env-cache"), "{corrupt");
       const hooks = await instantiate(dir);
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+      await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       // No env TASK_ID, but the /complete URL carries the authoritative id 42
       // (D127) → the PUT and upload-state record now target it instead of being
       // skipped. (W2997) The 2xx then deletes the local snapshot.
@@ -2033,11 +2013,11 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       rmSync(join(dir, ".stride-env-cache"));
       putCalls = [];
       writeFileSync(join(dir, ".stride.md"), "## after_doing\n\n```bash\n```\n");
-      await hooks["tool.execute.before"]({ input: { command: COMPLETE_CMD } });
+      await hooks["tool.execute.before"](...v1Before(COMPLETE_CMD));
       expect(putCalls.length).toBe(1);
       expect(putCalls[0]).toContain("/api/tasks/42/changed_files");
     } finally {
@@ -2051,11 +2031,11 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
     try {
       const hooksA = await instantiate(dirA);
       const hooksB = await instantiate(dirB);
-      await hooksA["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooksA["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       const claimB = JSON.stringify({
         data: { id: 43, identifier: "W43", title: "U", status: "in_progress" },
       });
-      await hooksB["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimB);
+      await hooksB["tool.execute.after"](...v1After(CLAIM_CMD, claimB));
       const cacheA = JSON.parse(readFileSync(join(dirA, ".stride-env-cache"), "utf8"));
       const cacheB = JSON.parse(readFileSync(join(dirB, ".stride-env-cache"), "utf8"));
       expect(cacheA.TASK_ID).toBe("42");
@@ -2074,7 +2054,7 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
         data: { id: 42, identifier: "W42", title, status: "in_progress" },
       });
       const instanceA = await instantiate(dir);
-      await instanceA["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse);
+      await instanceA["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse));
 
       const instanceB = await instantiate(dir); // restart
       writeFileSync(
@@ -2086,10 +2066,7 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.stdout as any).write = (chunk: unknown) => { stdoutCap += String(chunk); return true; };
       try {
-        await instanceB["tool.execute.after"](
-          { input: { command: COMPLETE_CMD } },
-          JSON.stringify({ hooks: [{ name: "after_goal" }] }),
-        );
+        await instanceB["tool.execute.after"](...v1After(COMPLETE_CMD, JSON.stringify({ hooks: [{ name: "after_goal" }] })));
       } finally {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (process.stdout as any).write = origOut;
@@ -2337,7 +2314,7 @@ describe("StridePlugin — W1497 server hook env forwarding", () => {
           },
         },
       });
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse));
       expect(readFileSync(join(dir, "board.txt"), "utf8")).toBe(
         "7|Main Board|3|Doing|oc|before_doing",
       );
@@ -2362,7 +2339,7 @@ describe("StridePlugin — W1497 server hook env forwarding", () => {
           },
         },
       });
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse));
       const cache = JSON.parse(readFileSync(join(dir, ".stride-env-cache"), "utf8"));
       expect(cache.TASK_TITLE).toBe("ServerWins");
       expect(cache.BOARD_ID).toBe("7");
@@ -2394,10 +2371,7 @@ describe("StridePlugin — W1497 server hook env forwarding", () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.stdout as any).write = (chunk: unknown) => { stdoutCap += String(chunk); return true; };
       try {
-        await hooks["tool.execute.after"](
-          { input: { command: COMPLETE_CMD } },
-          completeResponse,
-        );
+        await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, completeResponse));
       } finally {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (process.stdout as any).write = origOut;
@@ -2427,12 +2401,12 @@ describe("StridePlugin — W1497 server hook env forwarding", () => {
       const claimResponse = JSON.stringify({
         data: { id: 42, identifier: "W42", title: "T", status: "in_progress" },
       });
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse));
       writeFileSync(
         join(dir, ".stride.md"),
         '## before_review\n\n```bash\nprintf \'%s\' "$TASK_ID" > board.txt\n```\n',
       );
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, "");
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, ""));
       expect(readFileSync(join(dir, "board.txt"), "utf8")).toBe("42");
     } finally {
       cleanup(dir);
@@ -2454,7 +2428,7 @@ describe("StridePlugin — W1497 server hook env forwarding", () => {
           env: { BOARD_NAME: "line1\nline2" },
         },
       });
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse));
       expect(readFileSync(join(dir, "board.txt"), "utf8")).toBe("line1\nline2");
     } finally {
       cleanup(dir);
@@ -2471,10 +2445,7 @@ describe("StridePlugin — W1497 server hook env forwarding", () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.stdout as any).write = (chunk: unknown) => { stdoutCap += String(chunk); return true; };
       try {
-        await hooks["tool.execute.after"](
-          { input: { command: COMPLETE_CMD } },
-          JSON.stringify({ hooks: [{ name: "after_goal", env: {} }] }),
-        );
+        await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, JSON.stringify({ hooks: [{ name: "after_goal", env: {} }] })));
       } finally {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         (process.stdout as any).write = origOut;
@@ -2545,14 +2516,14 @@ describe("StridePlugin — W1637 canonical response file preference", () => {
   // HookResult line, or undefined when the after_goal hook never fired.
   async function runAfter(
     hooks: { "tool.execute.after": (i: unknown, o?: unknown) => Promise<void> },
-    output: unknown,
+    output: string,
   ): Promise<Record<string, unknown> | undefined> {
     const origOut = process.stdout.write.bind(process.stdout);
     let stdoutCap = "";
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (process.stdout as any).write = (chunk: unknown) => { stdoutCap += String(chunk); return true; };
     try {
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, output);
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, output));
     } finally {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.stdout as any).write = origOut;
@@ -2721,14 +2692,14 @@ describe("StridePlugin — W1638 fresh-GET after_goal reliability fallback", () 
   async function runAfterHook(
     hooks: { "tool.execute.after": (i: unknown, o?: unknown) => Promise<void> },
     command: string,
-    output: unknown,
+    output: string,
   ): Promise<Record<string, unknown> | undefined> {
     const origOut = process.stdout.write.bind(process.stdout);
     let stdoutCap = "";
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (process.stdout as any).write = (chunk: unknown) => { stdoutCap += String(chunk); return true; };
     try {
-      await hooks["tool.execute.after"]({ input: { command } }, output);
+      await hooks["tool.execute.after"](...v1After(command, output));
     } finally {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.stdout as any).write = origOut;
@@ -2738,7 +2709,7 @@ describe("StridePlugin — W1638 fresh-GET after_goal reliability fallback", () 
   }
   async function runComplete(
     hooks: { "tool.execute.after": (i: unknown, o?: unknown) => Promise<void> },
-    output: unknown,
+    output: string,
   ): Promise<Record<string, unknown> | undefined> {
     return runAfterHook(hooks, COMPLETE_CMD, output);
   }
@@ -2965,14 +2936,14 @@ describe("StridePlugin — W1639 end-to-end after_goal under truncation", () => 
   }
   async function runComplete(
     hooks: { "tool.execute.after": (i: unknown, o?: unknown) => Promise<void> },
-    output: unknown,
+    output: string,
   ): Promise<Record<string, unknown> | undefined> {
     const origOut = process.stdout.write.bind(process.stdout);
     let stdoutCap = "";
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (process.stdout as any).write = (chunk: unknown) => { stdoutCap += String(chunk); return true; };
     try {
-      await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, output);
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, output));
     } finally {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (process.stdout as any).write = origOut;
@@ -3006,7 +2977,7 @@ describe("StridePlugin — W1639 end-to-end after_goal under truncation", () => 
     try {
       const hooks = await instantiate(dir);
       // 1. Real claim populates the env cache (TASK_ID, TASK_BASE_REF).
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       // 2. The agent's /complete curl tees the FULL response to the canonical
       //    file (overwriting the claim response the plugin captured).
       mkdirSync(join(dir, ".stride"), { recursive: true });
@@ -3034,7 +3005,7 @@ describe("StridePlugin — W1639 end-to-end after_goal under truncation", () => 
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       mkdirSync(join(dir, ".stride"), { recursive: true });
       writeFileSync(
         join(dir, CANONICAL_RESPONSE_FILE),
@@ -3057,7 +3028,7 @@ describe("StridePlugin — W1639 end-to-end after_goal under truncation", () => 
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       writeAfterGoalSection(dir);
       // No canonical file (the claim's capture is the only writer, but the
       // /complete tee never happened) + a truncated output. The control: the
@@ -3075,7 +3046,7 @@ describe("StridePlugin — W1639 end-to-end after_goal under truncation", () => 
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       writeAfterGoalSection(dir, 'echo "gid=$GOAL_ID"');
       rmSync(join(dir, CANONICAL_RESPONSE_FILE), { force: true });
       // Armed, goal_id present but GOAL_ID absent from the hook env.
@@ -3229,20 +3200,17 @@ describe("StridePlugin — W2150 loop-state record", () => {
       const hooks = await instantiate(dir);
       const loop = join(dir, LOOP_STATE_FILE);
 
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       expect(existsSync(loop)).toBe(false);
 
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: COMPLETE_CMD } },
-        COMPLETE_RESPONSE,
-      );
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, COMPLETE_RESPONSE, { sessionID: "ses_abc" }));
       const rec = JSON.parse(readFileSync(loop, "utf8"));
       expect(rec.identifier).toBe("W42");
       expect(rec.needs_review).toBe(true);
       expect(typeof rec.needs_review).toBe("boolean");
       expect(rec.session_id).toBe("ses_abc");
 
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       expect(existsSync(loop)).toBe(false);
     } finally {
       cleanup(dir);
@@ -3262,13 +3230,10 @@ describe("StridePlugin — W2150 loop-state record", () => {
       // guard the fallback would read it and record a completion that never
       // happened. This is the one shape that reaches the trap: a 422 body is
       // valid JSON and overwrites the file, so it cannot exercise it.
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       expect(readFileSync(join(dir, CANONICAL_RESPONSE_FILE), "utf8")).toContain("W42");
 
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: COMPLETE_CMD } },
-        COMPLETE_RESPONSE.slice(0, 40), // truncated mid-object
-      );
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, COMPLETE_RESPONSE.slice(0, 40), { sessionID: "ses_abc" }));
       expect(existsSync(loop)).toBe(false);
     } finally {
       cleanup(dir);
@@ -3281,11 +3246,8 @@ describe("StridePlugin — W2150 loop-state record", () => {
       const hooks = await instantiate(dir);
       const loop = join(dir, LOOP_STATE_FILE);
 
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: COMPLETE_CMD } },
-        JSON.stringify({ errors: { completion_summary: ["can't be blank"] } }),
-      );
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, JSON.stringify({ errors: { completion_summary: ["can't be blank"] } }), { sessionID: "ses_abc" }));
       expect(existsSync(loop)).toBe(false);
     } finally {
       cleanup(dir);
@@ -3298,14 +3260,11 @@ describe("StridePlugin — W2150 loop-state record", () => {
       const hooks = await instantiate(dir);
       const loop = join(dir, LOOP_STATE_FILE);
 
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, CLAIM_RESPONSE);
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, CLAIM_RESPONSE));
       // The agent's `| tee` landed the full completion payload in the canonical
       // file even though the harness truncated what the plugin was handed.
       writeFileSync(join(dir, CANONICAL_RESPONSE_FILE), COMPLETE_RESPONSE);
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: COMPLETE_CMD } },
-        COMPLETE_RESPONSE.slice(0, 40),
-      );
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, COMPLETE_RESPONSE.slice(0, 40), { sessionID: "ses_abc" }));
       const rec = JSON.parse(readFileSync(loop, "utf8"));
       expect(rec.identifier).toBe("W42");
       expect(rec.needs_review).toBe(true);
@@ -3319,10 +3278,7 @@ describe("StridePlugin — W2150 loop-state record", () => {
       const dir = await initRepo();
       try {
         const hooks = await instantiate(dir);
-        await hooks["tool.execute.after"](
-          { sessionID: bad, input: { command: COMPLETE_CMD } },
-          COMPLETE_RESPONSE,
-        );
+        await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, COMPLETE_RESPONSE, { sessionID: bad }));
         const rec = JSON.parse(readFileSync(join(dir, LOOP_STATE_FILE), "utf8"));
         expect(rec.session_id).toBe("unknown");
         expect(rec.identifier).toBe("W42");
@@ -3337,13 +3293,10 @@ describe("StridePlugin — W2150 loop-state record", () => {
       const dir = await initRepo();
       try {
         const hooks = await instantiate(dir);
-        await hooks["tool.execute.after"](
-          { sessionID: "ses_abc", input: { command: COMPLETE_CMD } },
-          JSON.stringify({
-            data: { id: 42, identifier: bad, needs_review: false },
-            hooks: [],
-          }),
-        );
+        await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, JSON.stringify({
+          data: { id: 42, identifier: bad, needs_review: false },
+          hooks: [],
+        }), { sessionID: "ses_abc" }));
         expect(existsSync(join(dir, LOOP_STATE_FILE))).toBe(false);
       } finally {
         cleanup(dir);
@@ -3357,15 +3310,12 @@ describe("StridePlugin — W2150 loop-state record", () => {
       const hooks = await instantiate(dir);
       const loop = join(dir, LOOP_STATE_FILE);
 
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: COMPLETE_CMD } },
-        COMPLETE_RESPONSE,
-      );
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, COMPLETE_RESPONSE, { sessionID: "ses_abc" }));
       expect(existsSync(loop)).toBe(true);
 
       // No output at all — the env-cache branch is skipped, but the clear is
       // deliberately outside that guard.
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, undefined);
+      await hooks["tool.execute.after"](v1After(CLAIM_CMD, "")[0], undefined);
       expect(existsSync(loop)).toBe(false);
     } finally {
       cleanup(dir);
@@ -3446,10 +3396,10 @@ describe("StridePlugin — W2300 claimed task file", () => {
 
   async function claim(
     hooks: Awaited<ReturnType<typeof instantiate>>,
-    output: unknown,
+    output: string,
     command: string = CLAIM_CMD,
   ): Promise<void> {
-    await hooks["tool.execute.after"]({ input: { command } }, output);
+    await hooks["tool.execute.after"](...v1After(command, output));
   }
 
   it("writes the claimed task file after a successful claim", async () => {
@@ -3539,13 +3489,13 @@ describe("StridePlugin — W2300 claimed task file", () => {
 
   it("does not write a task file for a failed or unparsable claim", async () => {
     const good = claimBody({ id: 5, identifier: "W5", title: "kept" });
-    const failures: unknown[] = [
+    const failures: string[] = [
       JSON.stringify({ error: "Task is not available to claim" }), // 409
       JSON.stringify({ errors: { identifier: ["is invalid"] } }), // 422
       JSON.stringify({ error: "boom", message: "internal" }), // 500
       claimBody({ id: 99, identifier: "W99" }).slice(0, 40), // truncated
       "curl: (7) Failed to connect", // plain text
-      undefined, // harness dropped the output
+      "", // the command printed nothing
       JSON.stringify({ data: [] }), // data that is not an object
     ];
     for (const output of failures) {
@@ -3698,23 +3648,17 @@ describe("StridePlugin — W2300 claimed task file", () => {
       // Unproven completions leave it alone: a 422, a truncated body (the
       // canonical file still holds the CLAIM, which is not this completion),
       // and no body at all.
-      const unproven: unknown[] = [
+      const unproven: string[] = [
         JSON.stringify({ errors: { completion_summary: ["can't be blank"] } }),
         completeBody({ id: 42, identifier: "W42", needs_review: false }).slice(0, 40),
-        undefined,
+        "",
       ];
       for (const output of unproven) {
-        await hooks["tool.execute.after"](
-          { sessionID: "ses_abc", input: { command: completeCmd(42) } },
-          output,
-        );
+        await hooks["tool.execute.after"](...v1After(completeCmd(42), output, { sessionID: "ses_abc" }));
         expect(existsSync(file)).toBe(true);
       }
 
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: completeCmd(42) } },
-        completeBody({ id: 42, identifier: "W42", needs_review: false }),
-      );
+      await hooks["tool.execute.after"](...v1After(completeCmd(42), completeBody({ id: 42, identifier: "W42", needs_review: false }), { sessionID: "ses_abc" }));
       expect(existsSync(file)).toBe(false);
     } finally {
       cleanup(dir);
@@ -3728,10 +3672,7 @@ describe("StridePlugin — W2300 claimed task file", () => {
       await claim(hooks, claimBody({ id: 42, identifier: "W42", needs_review: false }));
       const full = completeBody({ id: 42, identifier: "W42", needs_review: true });
       writeFileSync(join(dirT, CANONICAL_RESPONSE_FILE), full);
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: completeCmd(42) } },
-        full.slice(0, 40),
-      );
+      await hooks["tool.execute.after"](...v1After(completeCmd(42), full.slice(0, 40), { sessionID: "ses_abc" }));
       expect(taskFiles(dirT)).toEqual([]);
     } finally {
       cleanup(dirT);
@@ -3744,10 +3685,7 @@ describe("StridePlugin — W2300 claimed task file", () => {
       const hooks = await instantiate(dirN);
       await claim(hooks, claimBody({ id: 77, identifier: "W.77", needs_review: false }));
       expect(taskFiles(dirN)).toEqual([".task-77.json"]);
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: completeCmd(77) } },
-        completeBody({ id: 77, identifier: "W.77", needs_review: false }),
-      );
+      await hooks["tool.execute.after"](...v1After(completeCmd(77), completeBody({ id: 77, identifier: "W.77", needs_review: false }), { sessionID: "ses_abc" }));
       expect(taskFiles(dirN)).toEqual([]);
     } finally {
       cleanup(dirN);
@@ -3759,10 +3697,7 @@ describe("StridePlugin — W2300 claimed task file", () => {
       const hooks = await instantiate(dir2);
       await claim(hooks, claimBody({ id: 1, identifier: "W1", needs_review: false }));
       await claim(hooks, claimBody({ id: 2, identifier: "W2", needs_review: false }));
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: completeCmd(1) } },
-        completeBody({ id: 1, identifier: "W1", needs_review: false }),
-      );
+      await hooks["tool.execute.after"](...v1After(completeCmd(1), completeBody({ id: 1, identifier: "W1", needs_review: false }), { sessionID: "ses_abc" }));
       expect(taskFiles(dir2)).toEqual([".task-W2.json"]);
     } finally {
       cleanup(dir2);
@@ -4087,13 +4022,10 @@ describe("StridePlugin — W2152 advisory continuation", () => {
       const hooks = await instantiate(dir);
       await hooks.event(idle());
       expect(prompts).toHaveLength(1);
-      await hooks["tool.execute.after"](
-        { input: { command: "curl -X POST http://localhost/api/tasks/claim" } },
-        JSON.stringify({
-          hook: { name: "before_doing" },
-          data: { id: 1, identifier: "W1", needs_review: false },
-        }),
-      );
+      await hooks["tool.execute.after"](...v1After("curl -X POST http://localhost/api/tasks/claim", JSON.stringify({
+        hook: { name: "before_doing" },
+        data: { id: 1, identifier: "W1", needs_review: false },
+      })));
       expect(existsSync(join(dir, ADVISORY_COUNTER_FILE))).toBe(false);
       fixture(dir, { identifier: "W2151" });
       await hooks.event(idle());
@@ -4237,7 +4169,7 @@ describe("StridePlugin — W2530 task attachments", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(51, "W51")));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimBody(withAttachment(51, "W51"))));
       expect(attachmentRequests).toEqual(["http://127.0.0.1:1/api/tasks/51/attachments/900"]);
       expect(readFileSync(join(attachmentsDir(dir, "W51"), "900-notes.txt"), "utf8")).toBe("abc");
       const manifest = JSON.parse(readFileSync(join(attachmentsDir(dir, "W51"), "manifest.json"), "utf8"));
@@ -4258,10 +4190,7 @@ describe("StridePlugin — W2530 task attachments", () => {
       const hooks = await instantiate(dirT);
       mkdirSync(join(dirT, ".stride"), { recursive: true });
       writeFileSync(join(dirT, CANONICAL_RESPONSE_FILE), claimBody(withAttachment(50, "W50")));
-      await hooks["tool.execute.after"](
-        { input: { command: CLAIM_CMD } },
-        claimBody(withAttachment(52, "W52")).slice(0, 40),
-      );
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimBody(withAttachment(52, "W52")).slice(0, 40)));
       expect(attachmentRequests).toEqual([]);
       expect(existsSync(join(dirT, ".stride", "attachments"))).toBe(false);
     } finally {
@@ -4281,7 +4210,7 @@ describe("StridePlugin — W2530 task attachments", () => {
         sectionRanFirst = existsSync(join(dirS, "section-ran.marker"));
       };
       const hooks = await instantiate(dirS);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(53, "W53")));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimBody(withAttachment(53, "W53"))));
       expect(attachmentRequests.length).toBe(1);
       expect(sectionRanFirst).toBe(true);
       expect(existsSync(join(attachmentsDir(dirS, "W53"), "manifest.json"))).toBe(true);
@@ -4296,7 +4225,7 @@ describe("StridePlugin — W2530 task attachments", () => {
     try {
       attachmentResponse = () => Promise.reject(new TypeError("fetch failed"));
       const hooks = await instantiate(dirF);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(54, "W54")));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimBody(withAttachment(54, "W54"))));
       expect(existsSync(join(dirF, ".stride", ".task-W54.json"))).toBe(true);
       const manifest = JSON.parse(readFileSync(join(attachmentsDir(dirF, "W54"), "manifest.json"), "utf8"));
       expect(manifest.attachments[0].reason).toBe("transport");
@@ -4309,7 +4238,7 @@ describe("StridePlugin — W2530 task attachments", () => {
     const dirE = await initRepo();
     try {
       const hooks = await instantiate(dirE);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody({ id: 55, identifier: "W55" }));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimBody({ id: 55, identifier: "W55" })));
       expect(attachmentRequests).toEqual([]);
       expect(existsSync(join(dirE, ".stride", "attachments"))).toBe(false);
     } finally {
@@ -4321,27 +4250,21 @@ describe("StridePlugin — W2530 task attachments", () => {
     const dir = await initRepo();
     try {
       const hooks = await instantiate(dir);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(42, "W42")));
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(43, "W43")));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimBody(withAttachment(42, "W42"))));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimBody(withAttachment(43, "W43"))));
       expect(existsSync(attachmentsDir(dir, "W42"))).toBe(true);
 
-      const unproven: unknown[] = [
+      const unproven: string[] = [
         JSON.stringify({ errors: { completion_summary: ["can't be blank"] } }),
         completeBody({ id: 42, identifier: "W42", needs_review: false }).slice(0, 40),
-        undefined,
+        "",
       ];
       for (const output of unproven) {
-        await hooks["tool.execute.after"](
-          { sessionID: "ses_abc", input: { command: completeCmd(42) } },
-          output,
-        );
+        await hooks["tool.execute.after"](...v1After(completeCmd(42), output, { sessionID: "ses_abc" }));
         expect(existsSync(join(attachmentsDir(dir, "W42"), "manifest.json"))).toBe(true);
       }
 
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: completeCmd(42) } },
-        completeBody({ id: 42, identifier: "W42", needs_review: false }),
-      );
+      await hooks["tool.execute.after"](...v1After(completeCmd(42), completeBody({ id: 42, identifier: "W42", needs_review: false }), { sessionID: "ses_abc" }));
       expect(existsSync(attachmentsDir(dir, "W42"))).toBe(false);
       expect(existsSync(join(dir, ".stride", ".task-W42.json"))).toBe(false);
       // Another task's directory and the shared .gitignore stay.
@@ -4356,13 +4279,10 @@ describe("StridePlugin — W2530 task attachments", () => {
     const dirT = await initRepo();
     try {
       const hooks = await instantiate(dirT);
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimBody(withAttachment(42, "W42")));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimBody(withAttachment(42, "W42"))));
       const full = completeBody({ id: 42, identifier: "W42", needs_review: true });
       writeFileSync(join(dirT, CANONICAL_RESPONSE_FILE), full);
-      await hooks["tool.execute.after"](
-        { sessionID: "ses_abc", input: { command: completeCmd(42) } },
-        full.slice(0, 40),
-      );
+      await hooks["tool.execute.after"](...v1After(completeCmd(42), full.slice(0, 40), { sessionID: "ses_abc" }));
       expect(existsSync(attachmentsDir(dirT, "W42"))).toBe(false);
     } finally {
       cleanup(dirT);

@@ -965,7 +965,7 @@ The server populates `hook.env` and the plugin forwards the keys into the child 
 | `TASK_STATUS`, `TASK_COMPLEXITY`, `TASK_PRIORITY`, `TASK_NEEDS_REVIEW` | ✓ | — |
 | `GOAL_ID`, `GOAL_IDENTIFIER`, `GOAL_TITLE`, `GOAL_DESCRIPTION` | — | ✓ |
 
-Server-supplied values are the single source of truth — the plugin does not invent, derive, or look up any of these client-side. A key the server omits is exported as an empty string (defined-but-empty), never raised as an error.
+Server-supplied values are the single source of truth — the plugin does not invent, derive, or look up any of these client-side, except `HOOK_NAME`, which it sets for each section itself (`after_doing` runs before any reply could name it). A key the server omits is exported as an empty string (defined-but-empty), never raised as an error.
 
 ### Canonical Hook Examples
 
@@ -1111,7 +1111,7 @@ When the just-completed task is the **final child of a parent goal**, the server
 
 **The plugin finds that entry even when the host cuts short the response it is handed.** It keeps an untruncated copy at `${projectDir}/.stride/.last-api-response.json` — hook bookkeeping, never counted in a task's `changed_files` — and when neither that copy nor the output shows an `after_goal`, it asks `GET /api/tasks/:id/after_goal_status`; the section runs at most once, and a failed lookup does nothing. How that detection is built (W1637/W1638): `docs/orchestrator-rationale.md` § How after_goal Detection Survives a Truncated Response.
 
-The hook captures `{exit_code, output, duration_ms}` and emits the structured result on stdout. To flip the parent goal to Done, the agent must then POST that result:
+The hook captures `{exit_code, output, duration_ms}` and adds the structured result, as JSON, to the end of that call's tool result (it also goes to the plugin's stdout, which OpenCode does not show you). A failing `before_doing`, `before_review` or `after_review` adds the same JSON to its call's tool result. To flip the parent goal to Done, the agent must then POST that result:
 
 ```bash
 curl -X PATCH "$STRIDE_API_URL/api/tasks/$GOAL_ID/after_goal" \

@@ -34,7 +34,7 @@ git clone https://github.com/cheezy/stride-opencode.git ~/stride-opencode
 
 ```json
 {
-  "plugin": ["file:///home/you/stride-opencode/src/index.ts"]
+  "plugin": ["file:///home/you/stride-opencode/src/plugin.ts"]
 }
 ```
 
@@ -144,7 +144,7 @@ git push origin main
 
 Omit any sections you don't need.
 
-**`after_goal` (v1.10.0+):** the server bundles an `after_goal` entry alongside the primary hook in the response of `/complete` or `/mark_reviewed` when the completing task is the final child of a parent goal. The plugin auto-executes the local `## after_goal` section as a blocking hook (same shape as `after_doing`) and emits a structured JSON result on stdout. The agent forwards the result via `PATCH /api/tasks/:goal_id/after_goal` to flip the goal to Done. A missing `## after_goal` section is a clean no-op (back-compat). The hook receives `GOAL_ID` / `GOAL_IDENTIFIER` / `GOAL_TITLE` / `GOAL_DESCRIPTION` env vars from the server's `hook.env`, and is general-purpose — Slack notifications, artifact archival, release pipelines, project-level smoke tests are all valid uses, not just PR creation.
+**`after_goal` (v1.10.0+):** the server bundles an `after_goal` entry alongside the primary hook in the response of `/complete` or `/mark_reviewed` when the completing task is the final child of a parent goal. The plugin auto-executes the local `## after_goal` section as a blocking hook (same shape as `after_doing`) and adds a structured JSON result to the tool result the agent sees (it also goes to stdout). The agent forwards the result via `PATCH /api/tasks/:goal_id/after_goal` to flip the goal to Done. A missing `## after_goal` section is a clean no-op (back-compat). The hook receives `GOAL_ID` / `GOAL_IDENTIFIER` / `GOAL_TITLE` / `GOAL_DESCRIPTION` env vars from the server's `hook.env`, and is general-purpose — Slack notifications, artifact archival, release pipelines, project-level smoke tests are all valid uses, not just PR creation.
 
 ## Skill and Agent Discovery Paths
 

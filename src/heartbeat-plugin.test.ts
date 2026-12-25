@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { $ } from "bun";
+import { v1After, v1AfterArgs, v1Before, v1BeforeArgs } from "./fixtures/v1-payloads";
 import { CLAIM_WARNING, StridePlugin } from "./index";
 import { STOP_NOTICE } from "./heartbeat";
 
@@ -69,6 +70,10 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 5));
 }
 
+/** A `read` call's before and after events, as OpenCode V1 passes them. */
+const readBefore = () => v1BeforeArgs({ filePath: "a.txt" }, { tool: "read" });
+const readAfter = (text: string) => v1AfterArgs({ filePath: "a.txt" }, text, { tool: "read" });
+
 /** The heartbeat posts only, without the step events (W3334). */
 function heartbeats(): { url: string; body: string }[] {
   return posts.filter((p) => p.body.includes('"step":"heartbeat"'));
@@ -80,7 +85,7 @@ function heartbeats(): { url: string; body: string }[] {
  * to start each heartbeat case from no stamp, as before the step events.
  */
 async function claimed(hooks: Hooks, fields: Record<string, unknown> = { claim_id: 777 }): Promise<void> {
-  await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(fields));
+  await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse(fields)));
   await settle();
   posts = [];
   rmSync(join(dir, ".stride", ".heartbeat-last"), { force: true });
@@ -121,10 +126,11 @@ describe("a claim command that prints other text", () => {
 
   /** Runs one claim call as OpenCode does and returns its tool result. */
   async function claim(hooks: Hooks, text: string): Promise<{ title: string; output: string; metadata: unknown }> {
-    const result = { title: "claim", output: text, metadata: { exit: 0 } };
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, result);
+    const [input, result] = v1After(CLAIM_CMD, text);
+    const metadata = { ...result.metadata };
+    await hooks["tool.execute.after"](input, result);
     await settle();
-    expect(result.metadata).toEqual({ exit: 0 });
+    expect(result.metadata).toEqual(metadata);
     return result;
   }
 
@@ -149,9 +155,10 @@ describe("a claim command that prints other text", () => {
     expect(cache().TASK_CLAIM_ID).toBeUndefined();
     expect(existsSync(taskFile("W42"))).toBe(false);
     expect(existsSync(taskFile("W9"))).toBe(false);
-    expect(result.output).toBe(text ? `${text}\n\n${CLAIM_WARNING}` : CLAIM_WARNING);
-    // The claim's own step event would name a claim nobody proved.
-    expect(posts).toEqual([]);
+    expect(result.output).toBe(`${text || "(no output)"}\n\n${CLAIM_WARNING}`);
+    // The claim's own step event would name a claim nobody proved. Only a
+    // session signal, which names no claim, may go out.
+    expect(posts.filter((p) => p.url.endsWith("/activity"))).toEqual([]);
   }
 
   async function saves(text: string): Promise<void> {
@@ -277,14 +284,13 @@ describe("a claim command that prints other text", () => {
 
   it("No reply: empty output saves no claim id and warns", async () => {
     await loses("");
-    await loses("(no output)");
   });
 
   it("No reply: the cached identity stays and the earlier claim id goes, with no saved response", async () => {
     await earlierClaim();
     rmSync(CANONICAL());
     const result = await claim(await instantiate(), "");
-    expect(result.output).toBe(CLAIM_WARNING);
+    expect(result.output).toBe(`(no output)\n\n${CLAIM_WARNING}`);
     expect(cache()).toMatchObject({ TASK_ID: "41", TASK_IDENTIFIER: "W41" });
     expect(cache().TASK_CLAIM_ID).toBeUndefined();
   });
@@ -336,7 +342,7 @@ describe("a claim command that prints other text", () => {
     expect(posts.map((p) => p.body).join()).toContain('"claim_id":777'); // the claim's step event
     posts = [];
     rmSync(join(dir, ".stride", ".heartbeat-last"), { force: true });
-    await hooks["tool.execute.before"]({ tool: "read" }, {});
+    await hooks["tool.execute.before"](...readBefore());
     await settle();
     expect(heartbeats()).toHaveLength(1);
     expect(heartbeats()[0].url).toEndWith("/api/tasks/42/activity");
@@ -393,7 +399,7 @@ describe("a claim command that prints other text", () => {
 describe("TASK_CLAIM_ID from the claim response", () => {
   it("is written from the root claim_id when data.id is the claimed task", async () => {
     const hooks = await instantiate();
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({ claim_id: 777 })));
     expect(cache().TASK_ID).toBe("42");
     expect(cache().TASK_CLAIM_ID).toBe("777");
   });
@@ -408,30 +414,24 @@ describe("TASK_CLAIM_ID from the claim response", () => {
       { claim_id: null },
     ]) {
       const hooks = await instantiate();
-      await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(fields));
+      await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse(fields)));
       expect("TASK_CLAIM_ID" in cache()).toBe(false);
     }
     const hooks = await instantiate();
-    await hooks["tool.execute.after"](
-      { input: { command: CLAIM_CMD } },
-      JSON.stringify({ data: { id: 43, identifier: "W43" }, claim_id: 9, hook: { name: "before_doing", env: { TASK_ID: "42" } } }),
-    );
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, JSON.stringify({ data: { id: 43, identifier: "W43" }, claim_id: 9, hook: { name: "before_doing", env: { TASK_ID: "42" } } })));
     expect(cache().TASK_CLAIM_ID).toBeUndefined();
   });
 
   it("is never taken from the server hook env", async () => {
     const hooks = await instantiate();
-    await hooks["tool.execute.after"](
-      { input: { command: CLAIM_CMD } },
-      claimResponse({ hook: { name: "before_doing", env: { TASK_CLAIM_ID: "999" } } }),
-    );
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({ hook: { name: "before_doing", env: { TASK_CLAIM_ID: "999" } } })));
     expect(cache().TASK_CLAIM_ID).toBeUndefined();
   });
 
   it("a reclaim without claim_id drops the earlier claim's id", async () => {
     const hooks = await instantiate();
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({}));
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({ claim_id: 777 })));
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({})));
     expect(cache().TASK_CLAIM_ID).toBeUndefined();
   });
 });
@@ -442,15 +442,15 @@ describe("heartbeat on tool calls", () => {
     await claimed(hooks);
     let release: () => void = () => {};
     hold = new Promise<void>((r) => (release = r));
-    const toolInput = { tool: "bash", input: { command: `echo "Authorization: Bearer leaked_secret"` } };
-    await hooks["tool.execute.before"](toolInput, { args: { command: "echo" } });
+    const secretCommand = `echo "Authorization: Bearer leaked_secret"`;
+    await hooks["tool.execute.before"](...v1Before(secretCommand));
     expect(posts.length).toBe(1);
     expect(posts[0].url).toBe("https://stride.example.com/api/tasks/42/activity");
     expect(posts[0].body).toBe(
       '{"claim_id":777,"events":[{"step":"heartbeat"}],"client":{"plugin":"stride-opencode","version":"1.46.0"}}',
     );
     expect(posts[0].body.includes("leaked_secret")).toBe(false);
-    await hooks["tool.execute.after"](toolInput, { output: "ok" });
+    await hooks["tool.execute.after"](...v1After(secretCommand, "ok"));
     expect(posts.length).toBe(1); // within 60 seconds of the first
     release();
     await settle();
@@ -459,29 +459,29 @@ describe("heartbeat on tool calls", () => {
   it("posts again once 60 seconds have passed", async () => {
     const hooks = await instantiate();
     await claimed(hooks);
-    await hooks["tool.execute.before"]({ tool: "read" }, {});
+    await hooks["tool.execute.before"](...readBefore());
     clock += 60_000;
-    await hooks["tool.execute.before"]({ tool: "read" }, {});
+    await hooks["tool.execute.before"](...readBefore());
     clock += 1_000;
-    await hooks["tool.execute.before"]({ tool: "read" }, {});
+    await hooks["tool.execute.before"](...readBefore());
     await settle();
     expect(posts.filter((p) => p.url.endsWith("/activity")).length).toBe(2);
   });
 
   it("the opt-out sends nothing", async () => {
     const hooks = await instantiate({ STRIDE_LIVE_REPORTING: "off" });
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
-    await hooks["tool.execute.before"]({ tool: "read" }, {});
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({ claim_id: 777 })));
+    await hooks["tool.execute.before"](...readBefore());
     await settle();
     expect(posts.length).toBe(0);
   });
 
   it("an older server (no claim_id) gets no heartbeat", async () => {
     const hooks = await instantiate();
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({}));
-    await hooks["tool.execute.before"]({ tool: "read" }, {});
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({})));
+    await hooks["tool.execute.before"](...readBefore());
     await settle();
-    expect(posts.length).toBe(0);
+    expect(posts.filter((p) => p.url.endsWith("/activity"))).toEqual([]);
   });
 });
 
@@ -492,25 +492,22 @@ describe("the stop message", () => {
       await claimed(hooks);
       status = 409;
       errorCode = code;
-      await hooks["tool.execute.before"]({ tool: "read" }, {});
+      await hooks["tool.execute.before"](...readBefore());
       await settle();
       // The before event never delivers it.
-      const before = { output: "untouched" };
+      const [input, before] = readBefore();
       clock += 61_000;
-      await hooks["tool.execute.before"]({ tool: "read" }, before);
-      expect(before.output).toBe("untouched");
+      await hooks["tool.execute.before"](input, before);
+      expect(before).toEqual({ args: { filePath: "a.txt" } });
       // A Stride API call is not a carrier; the notice waits.
-      const api = { output: '{"data":{}}' };
-      await hooks["tool.execute.after"](
-        { tool: "bash", args: { command: "curl https://stride.example.com/api/tasks/next" } },
-        api,
-      );
+      const [apiInput, api] = v1After("curl https://stride.example.com/api/tasks/next", '{"data":{}}');
+      await hooks["tool.execute.after"](apiInput, api);
       expect(api.output).toBe('{"data":{}}');
-      const first = { output: "file contents" };
-      await hooks["tool.execute.after"]({ tool: "read" }, first);
+      const [firstInput, first] = readAfter("file contents");
+      await hooks["tool.execute.after"](firstInput, first);
       expect(first.output).toBe(`file contents\n\n${STOP_NOTICE}`);
-      const second = { output: "more" };
-      await hooks["tool.execute.after"]({ tool: "read" }, second);
+      const [secondInput, second] = readAfter("more");
+      await hooks["tool.execute.after"](secondInput, second);
       expect(second.output).toBe("more");
     });
   }
@@ -520,10 +517,10 @@ describe("the stop message", () => {
     await claimed(hooks);
     status = 409;
     errorCode = "task_not_in_progress";
-    await hooks["tool.execute.before"]({ tool: "read" }, {});
+    await hooks["tool.execute.before"](...readBefore());
     await settle();
-    const out = { output: "x" };
-    await hooks["tool.execute.after"]({ tool: "read" }, out);
+    const [input, out] = readAfter("x");
+    await hooks["tool.execute.after"](input, out);
     expect(out.output).toBe("x");
   });
 
@@ -532,13 +529,13 @@ describe("the stop message", () => {
     await claimed(hooks);
     status = 409;
     errorCode = "claim_released";
-    await hooks["tool.execute.before"]({ tool: "read" }, {});
+    await hooks["tool.execute.before"](...readBefore());
     await settle();
     status = 200;
     errorCode = "";
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 778 }));
-    const out = { output: "x" };
-    await hooks["tool.execute.after"]({ tool: "read" }, out);
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({ claim_id: 778 })));
+    const [input, out] = readAfter("x");
+    await hooks["tool.execute.after"](input, out);
     expect(out.output).toBe("x");
     expect(existsSync(join(dir, ".stride", ".heartbeat-notice"))).toBe(false);
   });
@@ -552,7 +549,7 @@ describe("between hook commands", () => {
     // heartbeat stamp before the section runs.
     let release: () => void = () => {};
     hold = new Promise<void>((r) => (release = r));
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({ claim_id: 777 })));
     release();
     await settle();
     // The post-tool heartbeat ran before the claim wrote the cache, so the
@@ -568,7 +565,7 @@ describe("between hook commands", () => {
     // heartbeat stamp: a heartbeat before the first command would then be due.
     let release: () => void = () => {};
     hold = new Promise<void>((r) => (release = r));
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({ claim_id: 777 })));
     release();
     await settle();
     expect(heartbeats().length).toBe(0);
@@ -582,12 +579,12 @@ describe("between hook commands", () => {
     // (W3334) Hold the claim's step event so its 409 lands after the section.
     let release: () => void = () => {};
     hold = new Promise<void>((r) => (release = r));
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({ claim_id: 777 })));
     release();
     await settle();
     expect(heartbeats().length).toBe(1);
-    const out = { output: "x" };
-    await hooks["tool.execute.after"]({ tool: "read" }, out);
+    const [input, out] = readAfter("x");
+    await hooks["tool.execute.after"](input, out);
     expect(out.output).toBe(`x\n\n${STOP_NOTICE}`);
   });
 
@@ -596,7 +593,7 @@ describe("between hook commands", () => {
     mkdirSync(join(dir, ".stride"), { recursive: true });
     writeFileSync(join(dir, ".stride", ".heartbeat-last"), `${Math.floor(NOW_MS / 1000) - 30}\n`);
     const hooks = await instantiate();
-    await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse({ claim_id: 777 }));
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse({ claim_id: 777 })));
     await settle();
     expect(heartbeats().length).toBe(0);
   });

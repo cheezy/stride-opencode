@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { $ } from "bun";
+import { v1After, v1AfterArgs, v1BeforeArgs, type V1Ids } from "./fixtures/v1-payloads";
 import { StridePlugin } from "./index";
 import { HEARTBEAT_UA, STOP_NOTICE } from "./heartbeat";
 
@@ -99,19 +100,21 @@ async function settle(): Promise<void> {
 }
 
 /** A plain (non-Stride) tool call in this session, before and after. */
-async function toolCall(hooks: Hooks, input: unknown = { tool: "read", sessionID: SID }): Promise<{ output: string }> {
-  const out = { output: "file contents" };
-  await hooks["tool.execute.before"](input, { args: {} });
+async function toolCall(
+  hooks: Hooks,
+  ids: V1Ids = {},
+  args: unknown = { filePath: "a.txt" },
+): Promise<{ output: string }> {
+  const all = { tool: "read", sessionID: SID, ...ids };
+  const [input, out] = v1AfterArgs(args, "file contents", all);
+  await hooks["tool.execute.before"](...v1BeforeArgs(args, all));
   await hooks["tool.execute.after"](input, out);
   await settle();
   return out;
 }
 
 async function claim(hooks: Hooks): Promise<void> {
-  await hooks["tool.execute.after"](
-    { input: { command: CLAIM_CMD } },
-    JSON.stringify({ data: { id: 42, identifier: "W42", title: "T", status: "in_progress" }, claim_id: 777 }),
-  );
+  await hooks["tool.execute.after"](...v1After(CLAIM_CMD, JSON.stringify({ data: { id: 42, identifier: "W42", title: "T", status: "in_progress" }, claim_id: 777 })));
   await settle();
 }
 
@@ -240,6 +243,9 @@ describe("the session signal through the plugin", () => {
     writeStrideMd({ after_goal: ["true", "true"] });
     const hooks = await instantiate({}, {});
     await claim(hooks);
+    // The claim call sent a signal, before there was a claim to heartbeat for.
+    clock += 61_000;
+    posts = [];
     await toolCall(hooks); // the claimed task's heartbeat
     expect(activities().length).toBe(1);
     // From here the server has released the claim: any heartbeat would get a
@@ -247,13 +253,10 @@ describe("the session signal through the plugin", () => {
     activityReply = () => new Response('{"error":"claim_released"}', { status: 409 });
     posts = [];
     clock += 30_000;
-    await hooks["tool.execute.after"](
-      { sessionID: SID, input: { command: COMPLETE_CMD } },
-      JSON.stringify({
-        data: { id: 42, identifier: "W42", needs_review: false },
-        hooks: [{ name: "after_goal" }],
-      }),
-    );
+    await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, JSON.stringify({
+      data: { id: 42, identifier: "W42", needs_review: false },
+      hooks: [{ name: "after_goal" }],
+    }), { sessionID: SID }));
     await settle();
     expect(stateText(".heartbeat-completed")).toBe("42:777\n");
     // The after_goal section ran with the cache kept: a signal naming the
@@ -317,10 +320,7 @@ describe("the session signal: the guide's other cases", () => {
     );
     await toolCall(hooks);
     expect(posts[0].body.includes("activity")).toBe(false);
-    await hooks["tool.execute.after"](
-      { sessionID: SID, input: { command: MARK_REVIEWED_CMD } },
-      JSON.stringify({ data: { id: 42, identifier: "W42" }, hooks: [] }),
-    );
+    await hooks["tool.execute.after"](...v1After(MARK_REVIEWED_CMD, JSON.stringify({ data: { id: 42, identifier: "W42" }, hooks: [] }), { sessionID: SID }));
     await settle();
     expect(signals().map((p) => p.body)).toContain(
       `{"session_key":"${KEY}","activity":"after_review","client":{"plugin":"stride-opencode","version":"1.47.0"}}`,
@@ -329,7 +329,7 @@ describe("the session signal: the guide's other cases", () => {
 
   it("a session id offered only in the tool arguments is never read", async () => {
     const hooks = await instantiate();
-    await toolCall(hooks, { tool: "bash", input: { sessionID: SID }, args: { sessionID: SID } });
+    await toolCall(hooks, { tool: "bash", sessionID: undefined, input: { sessionID: SID } }, { sessionID: SID });
     expect(existsSync(join(dir, ".stride", ".session-key"))).toBe(false);
     expect(posts.length).toBe(0);
   });
@@ -340,24 +340,18 @@ describe("the session signal: the guide's other cases", () => {
     await hooks.event({
       event: { type: "session.created", properties: { info: { id: "ses_child01", parentID: SID } } },
     });
-    await toolCall(hooks, { tool: "read", sessionID: "ses_child01" });
+    await toolCall(hooks, { sessionID: "ses_child01" });
     expect(stateText(".session-key")).toBe(`${KEY}\n`);
-    await toolCall(hooks, { tool: "read", sessionID: "ses_other02" });
+    await toolCall(hooks, { sessionID: "ses_other02" });
     expect(stateText(".session-key")).not.toBe(`${KEY}\n`);
   });
 
   it("a new claim after a completion heartbeats its own task again", async () => {
     const hooks = await instantiate();
     await claim(hooks);
-    await hooks["tool.execute.after"](
-      { sessionID: SID, input: { command: COMPLETE_CMD } },
-      JSON.stringify({ data: { id: 42, identifier: "W42", needs_review: false }, hooks: [] }),
-    );
+    await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, JSON.stringify({ data: { id: 42, identifier: "W42", needs_review: false }, hooks: [] }), { sessionID: SID }));
     expect(stateText(".heartbeat-completed")).toBe("42:777\n");
-    await hooks["tool.execute.after"](
-      { input: { command: CLAIM_CMD } },
-      JSON.stringify({ data: { id: 42, identifier: "W42" }, claim_id: 778 }),
-    );
+    await hooks["tool.execute.after"](...v1After(CLAIM_CMD, JSON.stringify({ data: { id: 42, identifier: "W42" }, claim_id: 778 })));
     posts = [];
     clock += 61_000;
     await toolCall(hooks);
@@ -373,7 +367,7 @@ describe("the session signal: the guide's other cases", () => {
       JSON.stringify({ data: { id: 41, identifier: "W41", needs_review: false }, hooks: [] }),
       "{not json",
     ]) {
-      await hooks["tool.execute.after"]({ sessionID: SID, input: { command: COMPLETE_CMD } }, body);
+      await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, body, { sessionID: SID }));
     }
     expect(existsSync(join(dir, ".stride", ".heartbeat-completed"))).toBe(false);
   });

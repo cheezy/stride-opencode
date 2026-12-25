@@ -21,6 +21,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { $ } from "bun";
+import { v1After, v1AfterArgs, v1Before, v1BeforeArgs, type V1Ids } from "./fixtures/v1-payloads";
 import { StridePlugin } from "./index";
 import {
   MAX_SKIPPED,
@@ -124,12 +125,12 @@ function steps(): { url: string; body: string; ua: string; auth: string }[] {
 }
 
 async function claim(hooks: Hooks, claimId: number | null = 777): Promise<void> {
-  await hooks["tool.execute.after"]({ input: { command: CLAIM_CMD } }, claimResponse(claimId));
+  await hooks["tool.execute.after"](...v1After(CLAIM_CMD, claimResponse(claimId)));
   await settle();
 }
 
 async function complete(hooks: Hooks, command = COMPLETE_CMD): Promise<void> {
-  await hooks["tool.execute.before"]({ tool: "bash", input: { command } }, { args: { command } });
+  await hooks["tool.execute.before"](...v1Before(command));
 }
 
 function writeOutcomes(stem: string, workflowSteps: unknown[]): void {
@@ -145,14 +146,14 @@ async function dispatch(
   type: string | undefined,
   callID: string | undefined = "call_1",
   advanceMs = 1_500,
+  after: "with args" | "no args" = "with args",
 ): Promise<void> {
   const args: Record<string, unknown> = { description: "explore", prompt: SECRET_PROMPT };
   if (type !== undefined) args.subagent_type = type;
-  const input: Record<string, unknown> = { tool: "task", sessionID: "ses_1" };
-  if (callID !== undefined) input.callID = callID;
-  await hooks["tool.execute.before"](input, { args });
+  const ids: V1Ids = { tool: "task", sessionID: "ses_1", callID };
+  await hooks["tool.execute.before"](...v1BeforeArgs(args, ids));
   clock += advanceMs;
-  await hooks["tool.execute.after"](input, { title: "t", output: SECRET_PROMPT, metadata: {} });
+  await hooks["tool.execute.after"](...v1AfterArgs(after === "no args" ? undefined : args, SECRET_PROMPT, ids));
   await settle();
 }
 
@@ -466,13 +467,13 @@ describe("step events through the plugin", () => {
     await claim(hooks);
     posts = [];
     // The type is read from the before event's args only; the after event has none.
-    await dispatch(hooks, "task-explorer", "call_x", 250);
+    await dispatch(hooks, "task-explorer", "call_x", 250, "no args");
     expect(steps()[1].body).toBe(
       `{"claim_id":777,"events":[{"step":"explorer","state":"finished","duration_ms":250}],${CLIENT}}`,
     );
     // A lost before event: the after event carries the type, and there is no stamp.
     posts = [];
-    await hooks["tool.execute.after"]({ tool: "task", callID: "call_y", args: { subagent_type: "Plan" } }, {});
+    await hooks["tool.execute.after"](...v1AfterArgs({ subagent_type: "Plan" }, "", { tool: "task", callID: "call_y" }));
     await settle();
     expect(steps()[0].body).toBe(`{"claim_id":777,"events":[{"step":"planner","state":"finished"}],${CLIENT}}`);
     // A clock that stepped back reads 0.
@@ -490,11 +491,14 @@ describe("step events through the plugin", () => {
     writeFileSync(join(elsewhere, ".agent-step.42.777.explorer.call_l"), "1799999999000\n");
     rmSync(join(dir, ".stride"), { recursive: true, force: true });
     symlinkSync(elsewhere, join(dir, ".stride"));
-    await hooks["tool.execute.before"]({ tool: "task", callID: "call_n" }, { args: { subagent_type: "task-explorer" } });
-    await hooks["tool.execute.after"]({ tool: "task", callID: "call_l" }, {});
+    const explorer = { subagent_type: "task-explorer" };
+    const reviewer = { subagent_type: "task-reviewer" };
+    await hooks["tool.execute.before"](...v1BeforeArgs(explorer, { tool: "task", callID: "call_n" }));
+    // No type in the arguments, so only the planted stamp could name the step.
+    await hooks["tool.execute.after"](...v1AfterArgs({}, "", { tool: "task", callID: "call_l" }));
     // No call id: no sent marker, so only the directory check stops it.
-    await hooks["tool.execute.before"]({ tool: "task" }, { args: { subagent_type: "task-reviewer" } });
-    await hooks["tool.execute.after"]({ tool: "task", args: { subagent_type: "task-reviewer" } }, {});
+    await hooks["tool.execute.before"](...v1BeforeArgs(reviewer, { tool: "task", callID: undefined }));
+    await hooks["tool.execute.after"](...v1AfterArgs(reviewer, "", { tool: "task", callID: undefined }));
     await settle();
     await complete(hooks);
     expect(steps().length).toBe(0);
@@ -518,9 +522,9 @@ describe("step events through the plugin", () => {
         },
       },
     );
-    const input = { tool: "task", sessionID: "ses_1", callID: "call_p" };
-    await hooks["tool.execute.before"](input, { args });
-    await hooks["tool.execute.after"](input, { output: SECRET_PROMPT });
+    const ids = { tool: "task", sessionID: "ses_1", callID: "call_p" };
+    await hooks["tool.execute.before"](...v1BeforeArgs(args, ids));
+    await hooks["tool.execute.after"](...v1AfterArgs(args, SECRET_PROMPT, ids));
     await settle();
     expect(read.includes("prompt")).toBe(false);
     expect(read.includes("description")).toBe(false);
@@ -545,15 +549,15 @@ describe("step events through the plugin", () => {
     posts = [];
     const a = { tool: "task", callID: "call_a" };
     const b = { tool: "task", callID: "call_b" };
-    const args = { args: { subagent_type: "task-explorer", prompt: "p" } };
-    await Promise.all([hooks["tool.execute.before"](a, args), hooks["tool.execute.before"](b, args)]);
+    const args = { subagent_type: "task-explorer", prompt: "p" };
+    await Promise.all([a, b].map((ids) => hooks["tool.execute.before"](...v1BeforeArgs(args, ids))));
     clock += 100;
-    await hooks["tool.execute.after"](b, {});
+    await hooks["tool.execute.after"](...v1AfterArgs(args, "", b));
     clock += 100;
-    await hooks["tool.execute.after"](a, {});
-    // A repeated after event for the same call sends nothing more, even when it
-    // carries the type (its stamp is gone, so only the sent marker stops it).
-    await hooks["tool.execute.after"]({ ...a, args: { subagent_type: "task-explorer" } }, {});
+    await hooks["tool.execute.after"](...v1AfterArgs(args, "", a));
+    // A repeated after event for the same call sends nothing more, even though
+    // it carries the type (its stamp is gone, so only the sent marker stops it).
+    await hooks["tool.execute.after"](...v1AfterArgs(args, "", a));
     await settle();
     const bodies = steps().map((p) => p.body);
     expect(bodies.filter((x) => x.includes('"started"')).length).toBe(2);
@@ -628,7 +632,8 @@ describe("step events through the plugin", () => {
     await claim(hooks);
     await dispatch(hooks, "task-explorer", "call_o");
     const log = readFileSync(join(dir, ".stride", "heartbeat.log"), "utf8");
-    expect(log.split("(logged once)").length).toBe(2);
+    // The claim call's session signal logs its own 404 on its own line.
+    expect(log.split("\n").filter((l) => l.includes("(logged once)") && l.includes("task=42 ")).length).toBe(1);
     reset();
     status = 200;
     hooks = await instantiate();
@@ -723,7 +728,7 @@ function completionBody(needsReview: boolean): string {
 }
 
 async function afterComplete(hooks: Hooks, body: string): Promise<void> {
-  await hooks["tool.execute.after"]({ input: { command: COMPLETE_CMD } }, body);
+  await hooks["tool.execute.after"](...v1After(COMPLETE_CMD, body));
   await settle();
 }
 
@@ -891,8 +896,8 @@ describe("hook outcomes through the plugin", () => {
     expect(steps().length).toBe(1);
     const results: { output: string }[] = [];
     for (let i = 0; i < 2; i++) {
-      const out = { title: "t", output: "ok", metadata: {} };
-      await hooks["tool.execute.after"]({ tool: "read", args: {} }, out);
+      const [input, out] = v1AfterArgs({ filePath: "a.txt" }, "ok", { tool: "read" });
+      await hooks["tool.execute.after"](input, out);
       results.push(out);
     }
     expect(results[0].output === "ok").toBe(false);

@@ -238,6 +238,9 @@ export function canonicalBelongsToCompletion(
   return String(id) === taskId;
 }
 
+/** What OpenCode V1's shell tool sends for a command that printed nothing. */
+const V1_NO_OUTPUT = "(no output)";
+
 /**
  * (W2150) Is this raw body a GENUINE parse failure, as opposed to absent or
  * merely uninteresting? The shell distinguishes two silent-no-write cases on
@@ -245,10 +248,11 @@ export function canonicalBelongsToCompletion(
  * UNPARSABLE body means the completion may well have succeeded server-side
  * with the evidence simply lost. The non-empty guard keeps "no body at all"
  * out of a channel that claims a body failed to parse, and a well-formed
- * `false` or `null` body is parsable and so is never announced.
+ * `false` or `null` body is parsable and so is never announced. (D520) V1's
+ * shell tool never sends an empty text: it writes V1_NO_OUTPUT instead.
  */
 export function isUnparsableBody(raw: string | null | undefined): boolean {
-  if (!raw) return false;
+  if (!raw || raw === V1_NO_OUTPUT) return false;
   try {
     JSON.parse(raw);
     return false;
@@ -293,11 +297,12 @@ export function detectHook(
 
 // --- Tool payload extraction helpers ---
 //
-// OpenCode passes a tool's arguments as `args`: on the input of
-// `tool.execute.after`, on the output of `tool.execute.before` (seen in a run of
-// OpenCode 1.16.2, and declared by its plugin types). The nested `.input` shape
-// is kept for hosts that send it. These helpers treat their arguments as
-// `unknown`.
+// OpenCode V1 passes a tool's arguments as `args`: on the input of
+// `tool.execute.after`, on the output of `tool.execute.before`
+// (packages/opencode/src/session/tools.ts at v1.19.6; the payloads are in
+// ./fixtures/v1-payloads). V1 never sends the nested `.input` shape; it is kept
+// because no source says which host it was written for. These helpers treat
+// their arguments as `unknown`.
 
 /** The `args.command` string of a hook's input or output, or "". */
 function argsCommand(payload: unknown): string {
@@ -311,9 +316,13 @@ function argsCommand(payload: unknown): string {
  * `tool.execute.before` too, which is where OpenCode puts the arguments.
  */
 export function extractCommand(input: unknown, output?: unknown): string {
-  const inner = (input as { input?: { command?: string; args?: string[] } })
+  const inner = (input as { input?: { command?: unknown; args?: unknown } | null } | null | undefined)
     ?.input;
-  return inner?.command || inner?.args?.[0] || argsCommand(input) || argsCommand(output);
+  const first = Array.isArray(inner?.args) ? inner.args[0] : undefined;
+  for (const nested of [inner?.command, first]) {
+    if (typeof nested === "string" && nested) return nested;
+  }
+  return argsCommand(input) || argsCommand(output);
 }
 
 /** Pull the tool name from a tool.execute.before payload. */
@@ -350,6 +359,15 @@ export function hasTextOutput(toolOutput: unknown): toolOutput is { output: stri
     toolOutput !== null &&
     typeof (toolOutput as { output?: unknown }).output === "string"
   );
+}
+
+/**
+ * Adds a paragraph to a tool result's text, the only part of an after hook that
+ * the agent sees: OpenCode shows it neither the plugin's stdout nor its stderr.
+ */
+function tellAgent(toolOutput: unknown, text: string): void {
+  if (!hasTextOutput(toolOutput)) return;
+  toolOutput.output = [toolOutput.output, text].filter(Boolean).join("\n\n");
 }
 
 // --- Environment variable extraction from claim response ---
@@ -665,7 +683,9 @@ export const StridePlugin: Plugin = async (input) => {
       pluginVersion?: string | null;
     };
   };
-  const projectDir = worktree || directory;
+  // OpenCode V1 reports "/" as the worktree of a folder outside version control
+  // (packages/opencode/src/project/project.ts at v1.19.6), where no .stride.md is.
+  const projectDir = worktree && worktree !== "/" ? worktree : directory;
   let envCache: EnvCache = {};
 
   // (W3253) The plugin's own version for the heartbeat's `client` field, read
@@ -1039,11 +1059,13 @@ export const StridePlugin: Plugin = async (input) => {
     // process.env is filtered because undefined values are not env data.
     // (W1497) extraEnv is the server-supplied entry for THIS hook — applied
     // last so server values win, ephemeral so it never touches envCache.
+    // (D520) after_doing runs before the call, so no reply names it: HOOK_NAME
+    // is set here for every section.
     const childEnv: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) {
       if (v !== undefined) childEnv[k] = v;
     }
-    Object.assign(childEnv, envCache, extraEnv ?? {});
+    Object.assign(childEnv, envCache, { HOOK_NAME: hookName }, extraEnv ?? {});
 
     // (W3285) started is awaited before the first command, so it spends none of
     // the section's own budget; finished or failed is awaited before the result
@@ -1113,11 +1135,15 @@ export const StridePlugin: Plugin = async (input) => {
   async function runAfterGoalSection(
     strideMd: string,
     extraEnv: EnvCache,
+    toolOutput: unknown,
   ): Promise<void> {
     const agCommands = parseStrideMd(strideMd, "after_goal");
     if (agCommands.length === 0) return;
     const agResult = await executeCommands("after_goal", agCommands, extraEnv);
-    process.stdout.write(formatHookResultJson(agResult) + "\n");
+    const text = formatHookResultJson(agResult);
+    process.stdout.write(text + "\n");
+    // (D520) The agent forwards this result, passed or failed.
+    tellAgent(toolOutput, text);
   }
 
   // (W2152) Advisory-continuation state, per plugin instance.
@@ -1505,11 +1531,8 @@ export const StridePlugin: Plugin = async (input) => {
         // server sends no id and a refused claim has nothing to report on.
         if (claim.kind === "reply" || claim.kind === "unreadable") {
           const saved = envCache.TASK_CLAIM_ID;
-          if (
-            (saved === undefined || readCacheIds(projectDir)?.cid !== saved) &&
-            hasTextOutput(output)
-          ) {
-            output.output = [output.output, CLAIM_WARNING].filter(Boolean).join("\n\n");
+          if (saved === undefined || readCacheIds(projectDir)?.cid !== saved) {
+            tellAgent(output, CLAIM_WARNING);
           }
         }
       }
@@ -1635,6 +1658,9 @@ export const StridePlugin: Plugin = async (input) => {
           if (result.stderr) {
             process.stderr.write(result.stderr + "\n");
           }
+          // (D520) The section ran after the call, so it cannot be stopped; the
+          // agent gets the same JSON a failing after_doing throws.
+          tellAgent(output, formatHookResultJson(result));
         }
       }
       // commands.length === 0 is treated as success (primary section was an
@@ -1701,6 +1727,7 @@ export const StridePlugin: Plugin = async (input) => {
         await runAfterGoalSection(
           strideMd,
           extractHookEnvFromResponse(responseText, "after_goal"),
+          output,
         );
         afterGoalHandled = true;
       }
@@ -1729,7 +1756,7 @@ export const StridePlugin: Plugin = async (input) => {
             // (mirrors the bash hook's parent_id fallback).
             const agEnv: EnvCache = { ...status.env };
             if (!agEnv.GOAL_ID && status.goalId) agEnv.GOAL_ID = status.goalId;
-            await runAfterGoalSection(strideMd, agEnv);
+            await runAfterGoalSection(strideMd, agEnv, output);
           }
         }
       }
@@ -1740,5 +1767,7 @@ export const StridePlugin: Plugin = async (input) => {
 // OpenCode takes only this object from the module. With a bare function as the
 // default it calls every export as a plugin, and refuses to load a module that
 // exports anything else, which this one does. A plugin loaded from a path must
-// name its id.
+// name its id. ./plugin is the entry package.json names and re-exports this
+// object alone; the default stays here too for an opencode.json that names
+// src/index.ts by path.
 export default { id: "stride", server: StridePlugin };
