@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { v1PluginInput, v1ShellEnv } from "./fixtures/v1-payloads";
 import { v2Host, v2ShellCreate } from "./fixtures/v2-events";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
+import { parseStrideMd } from "./parser";
 import { formatHookResultJson } from "./section-runner";
 import { StridePlugin } from "./v1";
 import { setup } from "./v2";
@@ -248,6 +249,17 @@ describe("the skills follow the signal", () => {
       const row = skill(name).split("\n").filter((line) => line.startsWith("| nothing ("));
       expect(row).toHaveLength(1);
       expect(row[0]).toContain("the real exit code, output and duration you measured, never the placeholder");
+    }
+  });
+
+  // The plugin and the by-hand steps run each line as a command of its own.
+  it("no .stride.md example continues a command on the next line", () => {
+    const examples = [...skill("stride-workflow").matchAll(/````markdown\n([\s\S]*?)\n````/g)].map((match) => match[1]!);
+    expect(examples.length).toBeGreaterThan(0);
+    for (const hook of ["before_review", "after_goal"] as const) {
+      const commands = examples.flatMap((example) => parseStrideMd(example, hook));
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toMatch(/^gh pr create --title .* --body ".*"$/);
     }
   });
 

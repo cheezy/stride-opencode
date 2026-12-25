@@ -1027,23 +1027,19 @@ Server-supplied values are the single source of truth — the plugin does not in
 
 ### Canonical Hook Examples
 
-The hooks are general-purpose — any shell command is fair game. The examples below are common starting points, not the only valid uses.
+The hooks are general-purpose — any shell command is fair game. The examples below are common starting points, not the only valid uses. **Write each command on one line:** every line of the block runs as a command of its own, and a line that ends in a backslash is not joined to the next.
 
 ````markdown
 ## before_review
 
 ```bash
-gh pr create \
-  --title "$TASK_IDENTIFIER: $TASK_TITLE" \
-  --body "Implements $TASK_IDENTIFIER."
+gh pr create --title "$TASK_IDENTIFIER: $TASK_TITLE" --body "Implements $TASK_IDENTIFIER."
 ```
 
 ## after_goal
 
 ```bash
-gh pr create \
-  --title "$GOAL_IDENTIFIER: $GOAL_TITLE" \
-  --body "Rolls up the completed goal $GOAL_IDENTIFIER ($GOAL_TITLE)."
+gh pr create --title "$GOAL_IDENTIFIER: $GOAL_TITLE" --body "Rolls up the completed goal $GOAL_IDENTIFIER ($GOAL_TITLE)."
 ```
 ````
 

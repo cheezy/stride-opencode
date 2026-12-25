@@ -149,15 +149,15 @@ Before claiming any task, verify these files exist:
 ### Variable Empty (Manual Hooks)
 
 1. **Verify prerequisites** - Check .stride_auth.md and .stride.md exist
-2. **Find available task** - Call `GET /api/tasks/next?response_view=slim`, then `GET /api/tasks/<identifier>` to get the whole task. This path executes `before_doing` ahead of the claim, which leaves the claim reply arriving too late to review or enrich from.
+2. **Find available task** - Call `GET /api/tasks/next?response_view=slim`, then `GET /api/tasks/<identifier>` to get the whole task. This path executes `before_doing` ahead of the claim, which leaves the claim reply arriving too late to review the task from.
 3. **Review task details** - Read description, acceptance criteria, key files from that body
-4. **Check task completeness** - If key_files is empty OR testing_strategy is missing OR verification_steps is empty, activate stride-enriching-tasks
-5. **Read .stride.md before_doing section** - Get the setup command
-6. **Execute before_doing hook** (blocking, 60s timeout) — Execute each line one at a time, NO permission prompts
+4. **Read .stride.md before_doing section** - Get the setup command
+5. **Execute before_doing hook** (blocking, 60s timeout) — Execute each line one at a time, NO permission prompts
    - Measure `exit_code`, `output` and `duration_ms` as `stride-workflow`, "Are the Hooks Running?" says
-7. **If before_doing fails:** FIX ISSUES, do NOT proceed
-8. **Hook succeeded?** Call `POST /api/tasks/claim` WITH the result you measured
-9. **Task claimed?** BEGIN IMPLEMENTATION IMMEDIATELY
+6. **If before_doing fails:** FIX ISSUES, do NOT proceed
+7. **Hook succeeded?** Call `POST /api/tasks/claim` WITH the result you measured
+8. **Task claimed? Check its completeness** - If key_files is empty OR testing_strategy is missing OR verification_steps is empty, activate stride-enriching-tasks and PATCH the result before any work (see Enrichment Check below)
+9. **Task ready?** BEGIN IMPLEMENTATION IMMEDIATELY
 
 ## Claiming Workflow Flowchart
 
@@ -189,12 +189,14 @@ Success? ─NO→ Fix Issues → Retry
     ↓ YES
 Call POST /api/tasks/claim WITH before_doing_result
     ↓
+Sparse? ─YES→ Enrich, PATCH
+    ↓
 BEGIN IMPLEMENTATION IMMEDIATELY
 ```
 
 ## Enrichment Check (Optional)
 
-Once you hold the full task — the claim reply with `STRIDE_HOOKS_ACTIVE` set, the `GET /api/tasks/:id` body with it empty — check whether it is specified well enough to implement. The slim discovery summary cannot answer this: it has none of the fields below. **Well-specified tasks skip this step entirely.**
+Once you hold the claim, on both paths, check whether it is specified well enough to implement. The slim discovery summary cannot answer this: it has none of the fields below. **Well-specified tasks skip this step entirely.**
 
 **Activate stride-enriching-tasks if ANY of these are true:**
 - `key_files` is empty or missing
@@ -213,9 +215,9 @@ Once you hold the full task — the claim reply with `STRIDE_HOOKS_ACTIVE` set, 
 1. Activate the `stride-enriching-tasks` skill with the task's title and description
 2. The skill will explore the codebase and populate missing fields
 3. Use `PATCH /api/tasks/:id` to update the task with enriched fields
-4. With the variable set, start work; with it empty, continue to the before_doing hook and the claim
+4. Start work
 
-**Important:** Enrichment always comes before any work, and where it sits relative to the hook depends on the path. With the variable set it comes after the claim and its automatic before_doing, since the claim reply is where the body arrives. With the variable empty it comes before before_doing, because on that path the hook runs ahead of the claim. Either way the enriched fields shape your understanding of the task before you start.
+**Important:** Enrichment comes after the claim and before any work, on both paths. Never enrich a task you have not claimed: another agent may take it, and your `PATCH` would then change a task someone else is working on. The enriched fields shape your understanding of the task before you start.
 
 ## Hook Execution Pattern
 
@@ -424,11 +426,11 @@ For the path with `STRIDE_HOOKS_ACTIVE` empty; with it set, follow "Variable Set
 1. **Verify prerequisites** - Ensure auth and hooks files exist
 2. **Get next task** - Call GET /api/tasks/next?response_view=slim, then GET /api/tasks/:id to get the whole task (this listing runs before_doing ahead of the claim)
 3. **Review task** - Read all task details thoroughly
-4. **Check task completeness** - If key_files/testing_strategy/verification_steps missing, activate stride-enriching-tasks
-5. **Execute before_doing hook** - Run setup with timeout
-6. **Check exit code** - Must be 0
-7. **If failed:** Fix issues, re-run, do NOT proceed
-8. **Call claim endpoint** - Include before_doing_result
+4. **Execute before_doing hook** - Run setup with timeout
+5. **Check exit code** - Must be 0
+6. **If failed:** Fix issues, re-run, do NOT proceed
+7. **Call claim endpoint** - Include before_doing_result
+8. **Check task completeness** - If key_files/testing_strategy/verification_steps missing, activate stride-enriching-tasks
 9. **Begin implementation** - Start coding immediately
 10. **Work until complete** - Use stride-completing-tasks when done
 
@@ -453,11 +455,11 @@ VARIABLE EMPTY (manual hooks):
 ├─ 1. Verify .stride_auth.md and .stride.md exist ✓
 ├─ 2. Call GET /api/tasks/next?response_view=slim, then GET /api/tasks/:id ✓
 ├─ 3. Review task details from that body ✓
-├─ 4. Check completeness → if minimal, activate stride-enriching-tasks ✓
-├─ 5. Read before_doing hook from .stride.md ✓
-├─ 6. Execute before_doing (60s timeout, blocking) ✓
+├─ 4. Read before_doing hook from .stride.md ✓
+├─ 5. Execute before_doing (60s timeout, blocking) ✓
+├─ 6. Hook fails? → Fix issues, retry ✓
 ├─ 7. Hook succeeds? → Call POST /api/tasks/claim WITH the measured result ✓
-├─ 8. Hook fails? → Fix issues, retry ✓
+├─ 8. Check completeness → if minimal, activate stride-enriching-tasks ✓
 └─ 9. Task claimed? → BEGIN IMPLEMENTATION IMMEDIATELY ✓
 
 API ENDPOINT: POST /api/tasks/claim

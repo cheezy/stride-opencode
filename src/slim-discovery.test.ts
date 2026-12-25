@@ -207,6 +207,23 @@ describe("stride-claiming-tasks orders discovery by path", () => {
     }
   });
 
+  it("enriches a sparse task only after the claim, on both paths", () => {
+    for (const [start, end] of [
+      ["### Variable Set (Automatic Hooks)", "### Variable Empty"],
+      ["### Variable Empty (Manual Hooks)", "## Claiming Workflow Flowchart"],
+      ["### Flow With the Variable Set", "### Flow With the Variable Empty"],
+      ["### Flow With the Variable Empty", "## Enrichment Check"],
+      ["## Implementation Workflow", "## Quick Reference Card"],
+      ["VARIABLE SET (automatic hooks):", "VARIABLE EMPTY"],
+      ["VARIABLE EMPTY (manual hooks):", "API ENDPOINT"],
+    ] as const) {
+      const listing = section(CLAIMING, start, end);
+      const claim = listing.search(/POST \/api\/tasks\/claim|Call claim endpoint/);
+      const enrich = listing.search(/enrich(ing|,)/i);
+      expect({ start, claims: claim > -1, after: claim < enrich }).toEqual({ start, claims: true, after: true });
+    }
+  });
+
   it("no shipped text still puts enrichment before claiming", () => {
     for (const file of shippedDocs()) {
       expect({ file, hit: /enrich[^\n]*before claiming/i.test(read(file)) }).toEqual({
