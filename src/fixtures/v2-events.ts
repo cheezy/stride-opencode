@@ -13,6 +13,14 @@
 //   packages/core/src/tool-output.ts, `cutNote`
 // - the skill tool's argument: packages/core/src/tool/plugin/skill.ts
 // - a tool call made by a Code Mode script: packages/core/src/tool.ts
+// - the subagent tool's arguments, result and errors:
+//   packages/core/src/tool/plugin/subagent.ts. A dispatch the user declines, or
+//   one that is stopped, gets no execute.after at all: packages/core/src/tool.ts
+//   and packages/core/src/permission.ts
+// - the session events: packages/schema/src/session-event.ts, and when they are
+//   sent: packages/core/src/session/execution.ts
+// - the event stream, and how it closes: packages/plugin/src/promise/event.ts
+//   and adapter.ts, `makeStreams`
 // - the argument of setup(): packages/plugin/src/promise/plugin.ts, `Context`,
 //   and packages/schema/src/location.ts
 //
@@ -20,6 +28,7 @@
 // the source when the supported V2 version moves.
 import type { Plugin } from "@opencode/plugin";
 import type { ToolHooks } from "@opencode/plugin/promise/tool";
+import type { v2Event } from "../v2";
 
 export type V2Before = ToolHooks["execute.before"];
 export type V2After = ToolHooks["execute.after"];
@@ -49,6 +58,40 @@ export const v2Completed = (input: unknown, result: V2Result, ids: V2Ids = {}) =
 /** The event of execute.after for a call that failed, such as a command that could not start. */
 export const v2Failed = (command: string, message: string) =>
   ({ ...V2_IDS, input: { command }, status: "error", error: { message } }) as unknown as V2After;
+
+const SUBAGENT = { tool: "subagent" };
+
+/** The event of execute.before for the subagent tool. */
+export const v2Subagent = (input: unknown, ids: V2Ids = {}) => v2BeforeInput(input, { ...SUBAGENT, ...ids });
+
+/** The event of execute.after for a subagent call. The subagent, in session `childID`, has only just started. */
+export function v2SubagentReturned(input: unknown, childID: string, ids: V2Ids = {}): V2Completed {
+  const text = `The subagent is working in the background (sessionID: ${childID}).`;
+  const running = { sessionID: childID, status: "running" };
+  const result: V2Result = { output: { ...running, output: text }, content: [{ type: "text", text }], metadata: running };
+  return v2Completed(input, result, { ...SUBAGENT, ...ids });
+}
+
+/** The event of execute.after for a subagent call that failed, such as one naming an agent that does not exist. */
+export const v2SubagentFailed = (input: unknown, message: string, ids: V2Ids = {}) =>
+  ({ ...V2_IDS, ...SUBAGENT, ...ids, input, status: "error", error: { message } }) as unknown as V2After;
+
+type V2Event = Parameters<typeof v2Event>[0];
+let eventCount = 0;
+const sessionEvent = (type: string, data: object) =>
+  ({ id: `evt_${++eventCount}`, created: 1_800_000_000_000, type, data }) as unknown as V2Event;
+
+/** A new session; a subagent's has a parent. */
+export const v2Created = (sessionID: string, parentID?: string) =>
+  sessionEvent("session.created", { sessionID, ...(parentID !== undefined && { parentID }), title: "secret title" });
+
+/** A session that went idle. V2 sends no folder with it. */
+export const v2Ended = (sessionID: string, how: "succeeded" | "failed" | "interrupted" = "succeeded", reason = "user") =>
+  sessionEvent(`session.execution.${how}`, {
+    sessionID,
+    ...(how === "failed" && { error: { message: "secret error" } }),
+    ...(how === "interrupted" && { reason }),
+  });
 
 interface ShellRun {
   /** The exit code, or null for a command that SIGTERM ended. */
@@ -101,6 +144,75 @@ export interface V2Host {
   ctx: Plugin.Context;
   before(event: V2Before): Promise<V2Before>;
   after(event: V2After): Promise<V2After>;
+  /** Sends a session event to every subscriber, and lets it be handled. */
+  emit(event: V2Event): Promise<void>;
+  /** Ends every subscription with an error. */
+  breakStream(): Promise<void>;
+  /** How many subscriptions are open. */
+  listening(): number;
+  /** What session.synthetic was called with. */
+  prompts: unknown[];
+}
+
+/**
+ * V2's ctx.event.subscribe. Written by hand and not as an async generator, whose
+ * return() would wait behind the next() that is pending.
+ */
+function eventStream() {
+  interface Subscription {
+    types: readonly string[] | undefined;
+    queue: V2Event[];
+    wake: () => void;
+    error?: Error;
+  }
+  const open = new Set<Subscription>();
+  const subscribe = ({ types, signal }: { types?: readonly string[]; signal?: AbortSignal } = {}) => ({
+    [Symbol.asyncIterator]() {
+      const own: Subscription = { types, queue: [], wake: () => {} };
+      const close = () => {
+        open.delete(own);
+        own.wake();
+      };
+      open.add(own);
+      signal?.addEventListener("abort", close, { once: true });
+      if (signal?.aborted) close();
+      return {
+        async next(): Promise<IteratorResult<V2Event>> {
+          while (open.has(own)) {
+            const value = own.queue.shift();
+            if (value) return { done: false, value };
+            await new Promise<void>((resolve) => (own.wake = resolve));
+          }
+          if (own.error) throw own.error;
+          return { done: true, value: undefined };
+        },
+        async return(): Promise<IteratorResult<V2Event>> {
+          close();
+          return { done: true, value: undefined };
+        },
+      };
+    },
+  });
+  const wakeAll = async (change: (own: Subscription) => void) => {
+    for (const own of [...open]) {
+      change(own);
+      own.wake();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  };
+  return {
+    subscribe,
+    listening: () => open.size,
+    emit: (event: V2Event) =>
+      wakeAll((own) => {
+        if (!own.types || own.types.includes(event.type)) own.queue.push(event);
+      }),
+    breakStream: () =>
+      wakeAll((own) => {
+        own.error = new Error("secret stream error");
+        open.delete(own);
+      }),
+  };
 }
 
 /**
@@ -111,6 +223,8 @@ export interface V2Host {
  */
 export function v2Host(directory: string, project: string = directory, more: object = {}): V2Host {
   const hooks = new Map<string, (event: unknown) => Promise<void> | void>();
+  const { subscribe, ...stream } = eventStream();
+  const prompts: unknown[] = [];
   const ctx = {
     location: { directory, project: { id: "global", directory: project, canonical: project } },
     options: {},
@@ -120,6 +234,8 @@ export function v2Host(directory: string, project: string = directory, more: obj
         return { dispose: async () => {} };
       },
     },
+    event: { subscribe },
+    session: { synthetic: async (input: unknown) => void prompts.push(input) },
     ...more,
   } as unknown as Plugin.Context;
   const trigger = async <Event extends object>(name: string, event: Event, changeable: string[]): Promise<Event> => {
@@ -129,6 +245,8 @@ export function v2Host(directory: string, project: string = directory, more: obj
   };
   return {
     ctx,
+    ...stream,
+    prompts,
     before: (event) => trigger("execute.before", event, ["tool", "input"]),
     after: (event) => trigger("execute.after", event, event.status === "completed" ? ["result"] : ["error"]),
   };

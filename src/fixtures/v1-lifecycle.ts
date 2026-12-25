@@ -107,12 +107,8 @@ function readBody(body: unknown): unknown {
   return data ? { changed_files: JSON.parse(Buffer.from(data, "base64").toString("utf8")) } : parsed;
 }
 
-/**
- * Runs the whole life of three tasks and returns what each step did. With
- * `hostEvents` false it leaves out the subagent steps and the session events,
- * for a host whose adapter does not report them.
- */
-export async function runLifecycle(server: Server, { hostEvents = true } = {}): Promise<Step[]> {
+/** Runs the whole life of three tasks and returns what each step did. */
+export async function runLifecycle(server: Server): Promise<Step[]> {
   const root = mkdtempSync(join(tmpdir(), "stride-oc-life-"));
   const savedEnv = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
   const setEnv = (env: typeof ENV) => {
@@ -198,9 +194,8 @@ export async function runLifecycle(server: Server, { hostEvents = true } = {}): 
       record(name, () => hooks["tool.execute.before"](...pair));
     const after = (name: string, pair: [unknown, unknown]) =>
       record(name, async () => (await hooks["tool.execute.after"](...pair), pair[1]));
-    const event = async (name: string, type: string, properties: object) => {
-      if (hostEvents) await record(name, () => hooks.event({ event: { type, properties } }));
-    };
+    const event = (name: string, type: string, properties: object) =>
+      record(name, () => hooks.event({ event: { type, properties } }));
 
     const read = { tool: "read" };
     const agent = { tool: "task", callID: "call_agent" };
@@ -225,12 +220,10 @@ export async function runLifecycle(server: Server, { hostEvents = true } = {}): 
       "the claim, with other text around its reply",
       v1After(CLAIM, `listing\n${claimReply(41, { attachments: [ATTACHMENT] })}\ndone\n`),
     );
-    if (hostEvents) {
-      await before("a subagent starts", v1BeforeArgs(agentArgs, agent));
-      await after("a subagent returns", v1AfterArgs(agentArgs, "found it", agent));
-      await event("a child session", "session.created", { info: { id: "ses_child", parentID: "ses_v1fixture" } });
-      await before("a call in the child session", v1BeforeArgs({ filePath: "a.txt" }, { ...read, sessionID: "ses_child" }));
-    }
+    await before("a subagent starts", v1BeforeArgs(agentArgs, agent));
+    await after("a subagent returns", v1AfterArgs(agentArgs, "found it", agent));
+    await event("a child session", "session.created", { info: { id: "ses_child", parentID: "ses_v1fixture" } });
+    await before("a call in the child session", v1BeforeArgs({ filePath: "a.txt" }, { ...read, sessionID: "ses_child" }));
     writeFileSync(join(root, "a.txt"), "two\n");
     writeFileSync(join(root, "sub/new.txt"), "new\n");
     await before("a completion after_doing refuses", v1Before(COMPLETE(41)));

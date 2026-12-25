@@ -13,10 +13,13 @@ import {
   v2Before,
   v2BeforeInput,
   v2Completed,
+  v2Created,
   v2CutText,
+  v2Ended,
   v2Failed,
   v2Host,
   v2ShellResult,
+  v2SubagentReturned,
   type V2After,
   type V2Completed,
   type V2Host,
@@ -488,41 +491,80 @@ describe("V2 setup", () => {
     expect(posts).not.toContain(V2_IDS.sessionID);
   });
 
-  it("V2 setup: returns nothing, because V2 would call a returned function at the end", async () => {
-    expect(await plugin.setup(v2Host(dir).ctx)).toBeUndefined();
+  it("V2 setup: returns the clean-up that V2 calls when the plugin unloads", async () => {
+    const served = v2Host(dir);
+    const cleanUp = await plugin.setup(served.ctx);
+    expect(served.listening()).toBe(1);
+    expect(cleanUp()).toBeUndefined();
+    expect(served.listening()).toBe(0);
   });
 
-  /** V1's hooks over the V2 plugin: each V1 payload becomes the event V2 sends for the same call. */
+  /**
+   * V1's hooks over the V2 plugin: each V1 payload becomes the event V2 sends
+   * for the same call. A V1 subagent is done when its call returns; on V2 the
+   * end of its session follows.
+   */
   const asV1: Server = async (input) => {
     const { directory, worktree, heartbeat, versionCheck } = input as Record<string, string>;
-    const v2 = v2Host(directory!, worktree, { heartbeat, versionCheck });
+    const { client } = input as { client: { session: { promptAsync: (request: object) => Promise<void> } } };
+    const synthetic = ({ sessionID, text }: { sessionID: string; text: string }) =>
+      client.session.promptAsync({
+        path: { id: sessionID },
+        query: { directory },
+        body: { parts: [{ type: "text", text, synthetic: true }] },
+      });
+    const v2 = v2Host(directory!, worktree, { heartbeat, versionCheck, session: { synthetic } });
     await plugin.setup(v2.ctx);
+    const tools: Record<string, string> = { bash: "shell", task: "subagent" };
     const ids = (call: Record<string, unknown>) => ({
-      tool: call.tool === "bash" ? "shell" : call.tool,
+      tool: tools[call.tool as string] ?? call.tool,
       sessionID: call.sessionID,
       id: call.callID,
     });
+    const v2Args = (tool: unknown, { name, subagent_type, ...rest }: Record<string, unknown>) => {
+      if (tool === "skill") return { id: name };
+      return tool === "task" ? { ...rest, agent: subagent_type } : rest;
+    };
     return {
       "tool.execute.before": async (call, output) => {
         const { args } = output as { args: Record<string, unknown> };
         const { tool } = call as { tool: string };
-        await v2.before(v2BeforeInput(tool === "skill" ? { id: args.name } : args, ids(call as never)));
+        await v2.before(v2BeforeInput(v2Args(tool, args), ids(call as never)));
       },
       "tool.execute.after": async (call, output) => {
+        const { tool, args } = call as { tool: string; args: Record<string, unknown> };
+        if (tool === "task") {
+          await v2.after(v2SubagentReturned(v2Args(tool, args), "ses_child", ids(call as never)));
+          return v2.emit(v2Ended("ses_child"));
+        }
         const shownResult = output as { output: string };
-        const event = v2Completed((call as { args: unknown }).args, v2ShellResult(shownResult.output), ids(call as never));
+        const event = v2Completed(args, v2ShellResult(shownResult.output), ids(call as never));
         await v2.after(event);
         shownResult.output = shown(event as V2Completed);
       },
-      event: async () => {},
+      event: async (payload) => {
+        const { type, properties } = (payload as { event: { type: string; properties: unknown } }).event;
+        const { sessionID, info } = properties as { sessionID: string; info: { id: string; parentID: string } };
+        await v2.emit(type === "session.created" ? v2Created(info.id, info.parentID) : v2Ended(sessionID));
+      },
     };
   };
 
   it("V2 setup: a claim-to-review run with a stand-in ctx gives the same requests and files as V1", async () => {
-    // The subagent steps and session events are V1's alone so far.
-    const v1 = await runLifecycle(StridePlugin as unknown as Server, { hostEvents: false });
-    const v2 = await runLifecycle(asV1, { hostEvents: false });
-    expect(v1.flatMap((step) => step.requests).length).toBeGreaterThan(10);
-    expect(v2).toEqual(v1);
+    // V2's subagent steps are kept in memory, without V1's stamp and sent markers.
+    const V1_STEP_FILE = /\.stride\/\.(?:agent-step\..*|step-sent\.\d+\.\d+\.explorer-.*)$/;
+    const run = async (server: Server) => {
+      const steps = await runLifecycle(server);
+      const files = steps.flatMap((step) => Object.keys(step.files)).filter((name) => V1_STEP_FILE.test(name));
+      for (const step of steps) for (const name of files) delete step.files[name];
+      return { steps, files };
+    };
+    const v1 = await run(StridePlugin as unknown as Server);
+    const v2 = await run(asV1);
+    expect(v1.files).not.toEqual([]);
+    expect(v2.files).toEqual([]);
+    expect(v1.steps.flatMap((step) => step.requests).length).toBeGreaterThan(10);
+    expect(v1.steps.flatMap((step) => step.prompts)).toHaveLength(1);
+    expect(v2.steps).toEqual(v1.steps);
   });
 });

@@ -18,6 +18,21 @@ export interface HostCall {
   readonly sessionId: string;
   /** The call's id, or "". It names local files only and is never sent. */
   readonly callId: string;
+  /** Set for a subagent call that returns while the subagent still works. */
+  readonly dispatch?: HostDispatch;
+}
+
+/** Such a call's part in the step events. The ids stay in memory: they are never sent, nor part of a file name. */
+export interface HostDispatch {
+  /** The subagent's name, or "" when the host gave none. */
+  readonly agent: string;
+  /** Tells this call from every other one that has not returned yet. */
+  readonly key: string;
+  /**
+   * Before the call, the subagent session that a follow-up names; after it, the
+   * one the host reports. "" when there is none.
+   */
+  readonly childSessionId: string;
 }
 
 /** A tool call that has run. */
@@ -39,15 +54,23 @@ export interface HostResult {
   readonly silentText: string;
 }
 
-/** The two session events the hook logic listens to. */
-export type HostEvent =
+/** A dispatch, by its key, whose call failed. */
+export interface FailedDispatch {
+  readonly kind: "failed-dispatch";
+  readonly key: string;
+}
+
+/** The two session events the hook logic listens to: a subagent's session began, and any session went idle. */
+export type SessionEvent =
   | { readonly kind: "child-session"; readonly sessionId: string }
   | {
       readonly kind: "session-idle";
       readonly sessionId: string;
-      /** Starts a new turn in that session, or null when the host has no way to. */
+      /** Starts a new turn in that session, or null when the host has no way to or must not. */
       readonly prompt: ((text: string) => Promise<unknown>) | null;
     };
+
+export type HostEvent = SessionEvent | FailedDispatch;
 
 /** One plugin instance. Everything but `projectDir` is there for the tests. */
 export interface HostOptions {

@@ -15,7 +15,9 @@
 //     awaited (bounded) so it lands while the claim is still held;
 //   - {"step":"explorer"|"planner"|"reviewer","state":"started"} before a
 //     subagent dispatch through OpenCode's `task` tool, and
-//     {...,"state":"finished","duration_ms":N} after it returns.
+//     {...,"state":"finished","duration_ms":N} after it returns. OpenCode V2's
+//     `subagent` tool returns before the work is done, so its two events come
+//     from ./subagent-steps, through postStep here.
 //
 // (W3285, port of stride W3280; section 24) While the claim is held, the
 // after_doing section and, on a completion that waits for review, the

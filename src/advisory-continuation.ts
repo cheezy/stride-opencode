@@ -1,7 +1,7 @@
 /**
  * (W2152) Advisory loop continuation for the OpenCode port.
  *
- * **Nothing on this runtime can gate, and the reason is structural.** The
+ * **Nothing on OpenCode V1 can gate, and the reason is structural.** The
  * plugin `Hooks` interface has no session-end or turn-end entry at all; the
  * only hook that can observe a session going idle is the generic `event` hook,
  * and the runtime dispatches it as
@@ -23,13 +23,18 @@
  * a config-driven shell command with no `client` handle, so it cannot inject a
  * prompt. Unsuited, not gone.)
  *
+ * On OpenCode V2 the plugin reads the end of a turn from a stream of events
+ * (`session.execution.succeeded`, in ./v2), which cannot hold a session either,
+ * and sends the message with `ctx.session.synthetic`. (W3383) Everything below
+ * is the same on both.
+ *
  * So when enabled this **starts a new turn**; it does not stop an old one from
  * ending. That is a stronger action than the sibling Pi port takes — Pi's
  * advisory decorates a turn the human already chose to start — and it is why
  * the default is OFF.
  *
  * **The mechanism is self-triggering, and that is the safety story.** A
- * re-prompt starts a turn; that turn ends; `session.idle` fires again; this
+ * re-prompt starts a turn; that turn ends; the session goes idle again; this
  * handler re-runs. The persisted counter and the claim-time reset are the only
  * things that break the loop, so writing the counter BEFORE prompting is a
  * load-bearing invariant here rather than good manners, and a counter that

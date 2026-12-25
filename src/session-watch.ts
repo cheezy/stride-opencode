@@ -7,12 +7,12 @@ import {
   resetInjectionCounter,
 } from "./advisory-continuation";
 import { lateFetch } from "./hook-context";
-import type { HostEvent } from "./host-call";
+import type { SessionEvent } from "./host-call";
 import { writeSessionKey } from "./session-signal";
 
 export interface SessionWatch {
   noteSessionKey(sessionId: string): void;
-  handle(event: HostEvent): Promise<void>;
+  handle(event: SessionEvent): Promise<void>;
   resetAdvisory(): void;
 }
 
@@ -38,7 +38,7 @@ export function createSessionWatch(projectDir: string): SessionWatch {
   // enabled this STARTS A NEW TURN after the old one already ended. See the
   // CHANGELOG entry. It never rejects, because a host may drop the promise.
   async function continueIdleSession(
-    event: Extract<HostEvent, { kind: "session-idle" }>,
+    event: Extract<SessionEvent, { kind: "session-idle" }>,
   ): Promise<void> {
     const { sessionId, prompt } = event;
     // Tracks whether THIS invocation made the reservation. Releasing

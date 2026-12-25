@@ -520,7 +520,7 @@ describe("the boundary between the core and its hosts", () => {
   );
   /** Imports of a host's package or adapter, and the names of V1's and V2's own fields and events. */
   const HOST =
-    /@opencode-ai|@opencode\/|["']\.\/(?:v1|v2|index|plugin)["']|sessionID|callID|parentID|promptAsync|\.output\b|(?<!\.)\.args\b|tool\.execute|execute\.(?:before|after)|session\.(?:idle|created)/;
+    /@opencode-ai|@opencode\/|["']\.\/(?:v1|v2|index|plugin)["']|sessionID|callID|parentID|promptAsync|\.output\b|(?<!\.)\.args\b|tool\.execute|execute\.(?:before|after)|session\.(?:idle|created|execution)/;
   const source = (name: string) => readFileSync(join(import.meta.dir, name), "utf8");
   const code = (name: string) => source(name).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
 
@@ -536,7 +536,8 @@ describe("the boundary between the core and its hosts", () => {
   it("keeps the files index.ts was split into under 600 lines", () => {
     const split = [
       ...["core.ts", "host-call.ts", "hook-context.ts", "diff-upload.ts", "section-runner.ts", "notices.ts"],
-      ...["session-watch.ts", "stride-command.ts", "stride-reply.ts", "task-record.ts", "v1.ts", "v2.ts", "index.ts"],
+      ...["session-watch.ts", "stride-command.ts", "stride-reply.ts", "subagent-steps.ts", "task-record.ts"],
+      ...["v1.ts", "v2.ts", "index.ts"],
     ];
     for (const name of split) expect(source(name).split("\n").length).toBeLessThan(600);
   });

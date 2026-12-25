@@ -30,8 +30,9 @@ could not be run. Nothing below is a runtime observation.
   in the background and starts a new turn when it exits.
 - **A plugin-side way to start a turn: yes.** The opt-in advisory continuation
   (`STRIDE_OPENCODE_ADVISORY=1`, `src/advisory-continuation.ts`) calls
-  `client.session.promptAsync` from a `session.idle` handler. See "Turned down"
-  below.
+  `client.session.promptAsync` from a `session.idle` handler, and on OpenCode V2
+  `ctx.session.synthetic` when `session.execution.succeeded` arrives. See
+  "Turned down" below.
 - **The `bash` tool's time limit: not recorded** (unmeasured). The only
   timeouts recorded here are hook budgets (`src/hook-exec.ts`), not the limit on
   a command the agent runs.
@@ -82,8 +83,8 @@ could not be run. Nothing below is a runtime observation.
 ## Turned down: an in-plugin poller
 
 The plugin could poll from TypeScript and start the next turn itself with
-`client.session.promptAsync`, which would make waiting cost no model turns at
-all. It was not used:
+`client.session.promptAsync` (V2: `ctx.session.synthetic`), which would make
+waiting cost no model turns at all. It was not used:
 
 - it starts turns on its own, which is exactly why the advisory continuation is
   off by default;

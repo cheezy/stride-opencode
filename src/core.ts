@@ -33,6 +33,7 @@ import {
 } from "./step-events";
 import { detectHook } from "./stride-command";
 import { extractHookEnvFromResponse, type EnvCache } from "./stride-reply";
+import { createSubagentSteps } from "./subagent-steps";
 import {
   downloadClaimedAttachments,
   finalizeBeforeDoing,
@@ -45,15 +46,18 @@ export interface Core {
   before(call: HostCall): Promise<string | null>;
   /** After a tool call. Notices go to the call's own result. */
   after(call: FinishedHostCall): Promise<void>;
+  /** A session event, or a dispatch that failed. */
   event(event: HostEvent): Promise<void>;
 }
 
 const readStrideMd = (ctx: HookContext) => readText(`${ctx.projectDir}/.stride.md`);
 
 // (W3334, port of stride W3274) The explorer, planner and reviewer step events
-// around a subagent dispatch, which OpenCode makes through its `task` tool.
-// Only the subagent's type and the call's id are read; never the prompt or
-// description. Fire-and-forget and never throws.
+// around a subagent dispatch that OpenCode V1 makes through its `task` tool,
+// which returns when the subagent is done. A call that returns before that has
+// a `dispatch` and goes to ./subagent-steps. Only the subagent's type and the
+// call's id are read; never the prompt or description. Fire-and-forget and
+// never throws.
 function fireAgentStep(ctx: HookContext, send: typeof agentStepPre, call: HostCall): void {
   if (call.toolName !== "task") return;
   inBackground(() => send(ctx.heartbeatDeps(), call.toolArgs, call.callId));
@@ -313,6 +317,7 @@ async function runAfterCall(
 export function createCore(options: HostOptions): Core {
   const ctx = createContext(options);
   const sessions = createSessionWatch(ctx.projectDir);
+  const subagents = createSubagentSteps();
   const deliverVersionNotice = startVersionNotice(options.versionCheck);
 
   return {
@@ -331,7 +336,9 @@ export function createCore(options: HostOptions): Core {
       if (gateResult !== "allow") return JSON.stringify(gateResult);
 
       // (W3334) A subagent dispatch's started event, once the gate let it run.
-      fireAgentStep(ctx, agentStepPre, call);
+      const { dispatch } = call;
+      if (dispatch) inBackground(() => subagents.started(ctx.heartbeatDeps(), call.sessionId, dispatch));
+      else fireAgentStep(ctx, agentStepPre, call);
 
       return detectHook("before", call.command) ? runAfterDoing(ctx, call.command) : null;
     },
@@ -343,12 +350,24 @@ export function createCore(options: HostOptions): Core {
       sessions.noteSessionKey(call.sessionId);
       ctx.fireHeartbeat();
       // (W3334) A subagent dispatch's finished event. Never reads the result.
-      fireAgentStep(ctx, agentStepPost, call);
+      const { dispatch } = call;
+      if (dispatch) {
+        // The host names the child here too, in case its creation event was missed.
+        const sessionId = dispatch.childSessionId;
+        if (sessionId) await sessions.handle({ kind: "child-session", sessionId });
+        inBackground(() => subagents.returned(ctx.heartbeatDeps(), dispatch));
+      } else fireAgentStep(ctx, agentStepPost, call);
 
       const hookName = detectHook("after", call.command);
       if (hookName) await runAfterCall(ctx, call, hookName, sessions.resetAdvisory);
     },
 
-    event: (event) => sessions.handle(event),
+    async event(event) {
+      if (event.kind === "failed-dispatch") return subagents.failed(event.key);
+      if (event.kind === "session-idle") {
+        inBackground(() => subagents.ended(ctx.heartbeatDeps(), event.sessionId));
+      }
+      return sessions.handle(event);
+    },
   };
 }

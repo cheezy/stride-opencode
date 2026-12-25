@@ -1,6 +1,7 @@
-// OpenCode V2's side of the plugin (W3382): it turns V2's tool events into the
-// shapes of ./host-call and holds no Stride rule. The events are in
-// ./fixtures/v2-events, with the OpenCode source they were copied from.
+// OpenCode V2's side of the plugin (W3382, W3383): it turns V2's tool and
+// session events into the shapes of ./host-call and holds no Stride rule. The
+// events are in ./fixtures/v2-events, with the OpenCode source they were copied
+// from.
 //
 // V2 gives each hook one event. A throw in `execute.before` stops the call. A
 // throw in `execute.after` is a defect in V2 rather than a tool error
@@ -9,8 +10,8 @@
 // @opencode/plugin is imported for its types only: a V1 user does not have it.
 import type { Plugin } from "@opencode/plugin";
 import type { ToolHooks } from "@opencode/plugin/promise/tool";
-import { createCore } from "./core";
-import type { HostCall, HostOptions, HostResult } from "./host-call";
+import { createCore, type Core } from "./core";
+import type { HostCall, HostDispatch, HostEvent, HostOptions, HostResult } from "./host-call";
 import { safeCallId } from "./step-events";
 
 type BeforeEvent = ToolHooks["execute.before"];
@@ -20,15 +21,30 @@ type CompletedEvent = Extract<AfterEvent, { status: "completed" }>;
 /** What V2's shell tool sends for a command that printed nothing: exit code 0 first, then any other. */
 const V2_NO_OUTPUT = ["(no output, exit code 0)", "(no output)"];
 
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/**
+ * A call of V2's `subagent` tool, which always returns while the subagent still
+ * works, or undefined for any other tool. Of the input only `agent` and
+ * `sessionID` are read; the prompt and the description never are.
+ */
+function v2Dispatch(event: BeforeEvent | AfterEvent): HostDispatch | undefined {
+  if (event.tool !== "subagent") return undefined;
+  const input = event.input as { agent?: unknown; sessionID?: unknown } | null | undefined;
+  const after = "status" in event;
+  const child = after ? event.status === "completed" && event.result.metadata?.sessionID : input?.sessionID;
+  return { agent: text(input?.agent), key: `${event.sessionID} ${event.id}`, childSessionId: text(child) };
+}
+
 /** A call from V2's event. `input` is what the model wrote, so it can be anything. */
 export function v2Call(event: BeforeEvent | AfterEvent): HostCall {
-  const command = (event.input as { command?: unknown } | null | undefined)?.command;
   return {
     toolName: event.tool,
-    command: typeof command === "string" ? command : "",
+    command: text((event.input as { command?: unknown } | null | undefined)?.command),
     toolArgs: event.input,
     sessionId: event.sessionID,
     callId: safeCallId(event.id),
+    dispatch: v2Dispatch(event),
   };
 }
 
@@ -52,9 +68,9 @@ function printed(result: CompletedEvent["result"]): string {
  * content, where V2 shows `output` only as long as there is none.
  */
 export function v2Result(event: CompletedEvent): HostResult {
-  const text = printed(event.result);
+  const reply = printed(event.result);
   return {
-    readText: () => text,
+    readText: () => reply,
     shownText() {
       const { content } = event.result;
       if (event.codemode || !content?.length) return null;
@@ -66,7 +82,7 @@ export function v2Result(event: CompletedEvent): HostResult {
       if (event.codemode || !content?.length) return;
       event.result = { ...event.result, content: withText(content, added) };
     },
-    silentText: V2_NO_OUTPUT.find((silent) => silent === text) ?? V2_NO_OUTPUT[0],
+    silentText: V2_NO_OUTPUT.find((silent) => silent === reply) ?? V2_NO_OUTPUT[0],
   };
 }
 
@@ -80,8 +96,68 @@ function withText(content: Content, added: string): Content {
   return content.map((part, i) => (i === last && part.type === "text" ? { ...part, text: part.text + added } : part));
 }
 
-/** What V2 calls once for each project folder it opens. */
-export async function setup(ctx: Plugin.Context): Promise<void> {
+/**
+ * The session events the plugin subscribes to. V2 sends one of the last three
+ * each time a session goes idle (packages/core/src/session/execution.ts at
+ * v2.6.7). It has a `session.idle` type too, but never sends it.
+ */
+const SESSION_EVENTS = [
+  "session.created",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+] as const;
+
+type V2Event = ReturnType<typeof subscribe> extends AsyncIterable<infer Event> ? Event : never;
+type Prompt = Extract<HostEvent, { kind: "session-idle" }>["prompt"];
+
+const subscribe = (ctx: Plugin.Context, signal: AbortSignal) =>
+  ctx.event.subscribe({ types: [...SESSION_EVENTS], signal });
+
+/**
+ * One of the events the core listens to, or null. `prompt` is passed on only
+ * after a success: whoever stopped a session does not want it started again.
+ */
+export function v2Event(event: V2Event, prompt: Prompt): HostEvent | null {
+  const { sessionID: sessionId } = event.data;
+  switch (event.type) {
+    case "session.created":
+      return event.data.parentID ? { kind: "child-session", sessionId } : null;
+    case "session.execution.interrupted":
+      // The server resumes such a session when it starts again, or something
+      // else has taken its work over, so it is not done.
+      if (event.data.reason === "shutdown" || event.data.reason === "superseded") return null;
+      return { kind: "session-idle", sessionId, prompt: null };
+    case "session.execution.failed":
+      return { kind: "session-idle", sessionId, prompt: null };
+    case "session.execution.succeeded":
+      return { kind: "session-idle", sessionId, prompt };
+  }
+}
+
+/**
+ * Passes V2's session events to the core until `signal` aborts. A stream that
+ * breaks is dropped without a word: the steps of subagents then have no end,
+ * and the tool hooks go on. Never rejects.
+ */
+async function follow(ctx: Plugin.Context, core: Core, promptFor: (sessionId: string) => Prompt, signal: AbortSignal) {
+  try {
+    for await (const event of subscribe(ctx, signal)) {
+      const known = v2Event(event, promptFor(event.data.sessionID));
+      // Not awaited: the advisory's own request can take seconds, and a
+      // subagent's end must not wait for it. It never rejects.
+      if (known) void core.event(known);
+    }
+  } catch {
+    // dropped
+  }
+}
+
+/** The sessions whose tool calls this instance keeps in mind, for the advisory. */
+const OWN_SESSIONS = 1024;
+
+/** What V2 calls once for each project folder it opens. It calls the returned function when the plugin unloads. */
+export async function setup(ctx: Plugin.Context): Promise<() => void> {
   // Test-only, by the same cast as in ./v1. Never from `ctx.options`, which is
   // the user's own configuration.
   const { hookTimeoutsMs, killGraceMs, versionCheck, heartbeat } = ctx as unknown as Omit<HostOptions, "projectDir">;
@@ -91,7 +167,22 @@ export async function setup(ctx: Plugin.Context): Promise<void> {
   const projectDir = ctx.location.project.directory;
   const core = createCore({ projectDir, hookTimeoutsMs, killGraceMs, versionCheck, heartbeat });
 
+  // V2 sends every folder's session events to every instance, and an execution
+  // event does not say its folder (packages/core/src/bus.ts and plugin.ts at
+  // v2.6.7). So the advisory may only start a turn in a session that made a tool
+  // call here, or it would start one for each folder that is open.
+  const own = new Set<string>();
+  const note = (sessionId: string) => {
+    if (own.size >= OWN_SESSIONS && !own.has(sessionId)) own.clear();
+    own.add(sessionId);
+  };
+  const promptFor = (sessionID: string): Prompt =>
+    own.has(sessionID) && typeof ctx.session?.synthetic === "function"
+      ? (text) => ctx.session.synthetic({ sessionID, text })
+      : null;
+
   await ctx.tool.hook("execute.before", async (event) => {
+    note(event.sessionID);
     const refusal = await core.before(v2Call(event));
     // V2 gives the agent this message as the call's error. It can hold a
     // command's output, so it goes nowhere else.
@@ -99,13 +190,22 @@ export async function setup(ctx: Plugin.Context): Promise<void> {
   });
 
   await ctx.tool.hook("execute.after", async (event) => {
+    note(event.sessionID);
     // A call that failed has no reply to read, so nothing it did is proven, even
     // when it was stopped halfway. V1 does not report one either.
-    if (event.status !== "completed") return;
+    if (event.status !== "completed") {
+      const dispatch = v2Dispatch(event);
+      if (dispatch) await core.event({ kind: "failed-dispatch", key: dispatch.key });
+      return;
+    }
     try {
       await core.after({ ...v2Call(event), result: v2Result(event), fallbackSessionId: "" });
     } catch {
       process.stderr.write("stride: the work after a tool call stopped on an unexpected error\n");
     }
   });
+
+  const unload = new AbortController();
+  void follow(ctx, core, promptFor, unload.signal);
+  return () => unload.abort();
 }
