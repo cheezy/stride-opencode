@@ -293,16 +293,27 @@ export function detectHook(
 
 // --- Tool payload extraction helpers ---
 //
-// opencode delivers the tool payload to `tool.execute.before/after` under a
-// nested `.input` object whose runtime shape differs from the SDK's declared
-// `{tool, sessionID, callID, args}` types. These helpers probe defensively and
-// treat their arguments as `unknown` so the same wiring works across hosts.
+// OpenCode passes a tool's arguments as `args`: on the input of
+// `tool.execute.after`, on the output of `tool.execute.before` (seen in a run of
+// OpenCode 1.16.2, and declared by its plugin types). The nested `.input` shape
+// is kept for hosts that send it. These helpers treat their arguments as
+// `unknown`.
 
-/** Pull the shell command string from a tool.execute payload. */
-export function extractCommand(input: unknown): string {
+/** The `args.command` string of a hook's input or output, or "". */
+function argsCommand(payload: unknown): string {
+  const command = (payload as { args?: { command?: unknown } | null } | null | undefined)?.args
+    ?.command;
+  return typeof command === "string" ? command : "";
+}
+
+/**
+ * Pull the shell command string from a tool.execute payload. Pass the output of
+ * `tool.execute.before` too, which is where OpenCode puts the arguments.
+ */
+export function extractCommand(input: unknown, output?: unknown): string {
   const inner = (input as { input?: { command?: string; args?: string[] } })
     ?.input;
-  return inner?.command || inner?.args?.[0] || "";
+  return inner?.command || inner?.args?.[0] || argsCommand(input) || argsCommand(output);
 }
 
 /** Pull the tool name from a tool.execute.before payload. */
@@ -325,15 +336,11 @@ export function extractToolArgs(input: unknown, output: unknown): unknown {
 
 // (W2302) Any call to the Stride API, not only the three that fire hooks:
 // /api/tasks/* (next, claim, complete, PATCH, batch, unclaim, after_goal, ...)
-// and /api/agent/*. The command is read from the nested `.input` shape and from
-// the SDK's declared `args`, since hosts differ on which one they fill.
+// and /api/agent/*.
 const STRIDE_API_CALL_PATTERN = /\/api\/(?:tasks|agent)\b/;
 
 export function isStrideApiCall(toolInput: unknown): boolean {
-  const args = (toolInput as { args?: { command?: unknown } } | undefined)?.args;
-  const fromArgs = typeof args?.command === "string" ? args.command : "";
-  const command = extractCommand(toolInput) || fromArgs;
-  return STRIDE_API_CALL_PATTERN.test(command);
+  return STRIDE_API_CALL_PATTERN.test(extractCommand(toolInput));
 }
 
 /** True when a tool result carries plain text the notice can be appended to. */
@@ -1281,7 +1288,7 @@ export const StridePlugin: Plugin = async (input) => {
       fireAgentStep("pre", input, output);
 
       // Extract command from tool input
-      const command = extractCommand(input);
+      const command = extractCommand(input, output);
       if (!command) return;
 
       const hookName = detectHook("before", command);
@@ -1730,4 +1737,8 @@ export const StridePlugin: Plugin = async (input) => {
   };
 };
 
-export default StridePlugin;
+// OpenCode takes only this object from the module. With a bare function as the
+// default it calls every export as a plugin, and refuses to load a module that
+// exports anything else, which this one does. A plugin loaded from a path must
+// name its id.
+export default { id: "stride", server: StridePlugin };

@@ -26,15 +26,19 @@ OpenCode installs plugins automatically using **Bun** at startup, caching them u
 
 > **npm package status:** The `opencode-stride` npm package is not currently published. Use the `github:cheezy/stride-opencode` reference above. If you need pinning, add a ref: `github:cheezy/stride-opencode#v1.52.0` (branch, tag, or commit SHA). OpenCode's docs only document npm package names in `"plugin"`, but Bun resolves `github:owner/repo` references as npm-install targets, so this works.
 
-Alternatively, if you prefer not to auto-install, clone the repo into a local plugin directory:
+Alternatively, if you prefer not to auto-install, clone the repo anywhere and name its entry file by absolute path:
 
 ```bash
-# Project-local plugin
-git clone https://github.com/cheezy/stride-opencode.git .opencode/plugins/stride-opencode
-
-# Or user-global plugin
-git clone https://github.com/cheezy/stride-opencode.git ~/.config/opencode/plugins/stride-opencode
+git clone https://github.com/cheezy/stride-opencode.git ~/stride-opencode
 ```
+
+```json
+{
+  "plugin": ["file:///home/you/stride-opencode/src/index.ts"]
+}
+```
+
+A clone placed in `.opencode/plugins/` alone is not loaded: OpenCode reads only the `.ts` and `.js` files directly in that folder.
 
 Once installed, the plugin tells you when a newer release exists — see [Plugin update notice](#plugin-update-notice) below.
 
@@ -444,7 +448,7 @@ While you hold a claim, the plugin reports what the `## after_doing` section did
 
 What this runtime cannot promise:
 
-- **The `task` tool's hook shape is assumed, not measured.** The plugin reads `subagent_type` from the before event's `output.args` (else the input's `args`) and the id from the input's `callID`, the shape OpenCode's plugin types declare. If a host passes them elsewhere, dispatches send nothing and only the claim and complete events reach the board. When the after event carries no arguments, the step is found from the stamp its `callID` left.
+- **The `task` tool's hook shape is read from OpenCode's code, not seen in a run.** The plugin reads `subagent_type` from the before event's `output.args` (else the input's `args`) and the id from the input's `callID`, the shape OpenCode's plugin types declare. If a host passes them elsewhere, dispatches send nothing and only the claim and complete events reach the board. When the after event carries no arguments, the step is found from the stamp its `callID` left.
 - **No call id.** A dispatch with no usable `callID` uses the key `_`: no sent marker, and the last start stamp wins.
 - A completion command whose `## after_doing` passes but whose request then never runs still sends `complete started`.
 
@@ -496,6 +500,7 @@ When skills reference tool names from other platforms, use OpenCode equivalents:
 - Verify `opencode.json` has the plugin listed: `"plugin": ["github:cheezy/stride-opencode"]`
 - Check that the repo reference resolves: run `bun add github:cheezy/stride-opencode` in a scratch directory to confirm Bun can pull it
 - Look for Bun install errors in OpenCode's startup output
+- Run `opencode run --print-logs "hello"` and look for `service=plugin`. `Plugin export is not a function` means a release up to 1.52.0, which OpenCode 1.16.2 refuses to load: update the plugin
 
 ### Hooks not firing
 
