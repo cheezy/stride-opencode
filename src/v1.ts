@@ -9,6 +9,7 @@
 // arguments as `unknown`.
 import type { Plugin } from "@opencode-ai/plugin";
 import { createCore } from "./core";
+import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
 import type { FinishedHostCall, HostCall, HostEvent, HostOptions, HostResult } from "./host-call";
 import { safeCallId } from "./step-events";
 import { callsStrideApi } from "./stride-command";
@@ -231,6 +232,7 @@ export const StridePlugin: Plugin = async (input) => {
   // (packages/opencode/src/project/project.ts at v1.19.6), where no .stride.md is.
   const projectDir = worktree && worktree !== "/" ? worktree : directory;
   const core = createCore({ projectDir, hookTimeoutsMs, killGraceMs, versionCheck, heartbeat });
+  const active = hooksActiveValue(versionCheck?.readPackageJson);
 
   return {
     // V1 dispatches this hook as `void hook["event"]?.(...)` inside a
@@ -250,5 +252,13 @@ export const StridePlugin: Plugin = async (input) => {
     },
 
     "tool.execute.after": async (input, output) => core.after(v1FinishedCall(input, output)),
+
+    // V1 lays this over its own environment, so the plugin's value replaces one
+    // that OpenCode was started with (packages/opencode/src/tool/shell.ts at
+    // v1.19.6). It takes all hooks of a plugin or none, so the variable is never
+    // there without the two hooks above.
+    "shell.env": async (_input, output) => {
+      output.env[HOOKS_ACTIVE_ENV] = active;
+    },
   };
 };

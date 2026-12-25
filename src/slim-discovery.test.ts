@@ -178,8 +178,8 @@ describe("stride-workflow reviews and enriches from the claim reply", () => {
 });
 
 describe("stride-claiming-tasks orders discovery by path", () => {
-  it("with the plugin, the claim comes before the review and the completeness check", () => {
-    const listing = section(CLAIMING, "### With Plugin Installed", "### Without Plugin");
+  it("with the hooks running, the claim comes before the review and the completeness check", () => {
+    const listing = section(CLAIMING, "### Variable Set (Automatic Hooks)", "### Variable Empty");
     const slim = listing.indexOf("GET /api/tasks/next?response_view=slim");
     const claim = listing.indexOf("POST /api/tasks/claim");
     const review = listing.indexOf("Review task details");
@@ -192,9 +192,9 @@ describe("stride-claiming-tasks orders discovery by path", () => {
     expect(listing).not.toContain("GET /api/tasks/:id");
   });
 
-  it("without the plugin, the body is fetched by id before the hook and the claim", () => {
+  it("with the hooks not running, the body is fetched by id before the hook and the claim", () => {
     for (const [start, end] of [
-      ["### Without Plugin (Manual Hooks)", "## Claiming Workflow Flowchart"],
+      ["### Variable Empty (Manual Hooks)", "## Claiming Workflow Flowchart"],
       ["## Implementation Workflow", "## Quick Reference Card"],
     ] as const) {
       const listing = section(CLAIMING, start, end);

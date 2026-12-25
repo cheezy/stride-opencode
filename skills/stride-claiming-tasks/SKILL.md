@@ -22,8 +22,7 @@ Sub-skills are dispatched by the orchestrator only.
 
 The claim API requires fields that are ONLY documented here:
 - `before_doing_result` (required — object with `exit_code`, `output`, `duration_ms`)
-- Hook command sourced from `.stride.md` `## before_doing` section
-- Environment variables set from task metadata
+- Which result to send: the placeholder when the plugin's hooks are running, your own measured result when they are not (see "Are the Hooks Running?" below)
 
 **Attempting to claim a task without this skill results in API rejection** because the required hook result is missing.
 
@@ -46,7 +45,7 @@ This skill enforces the proper claiming workflow including prerequisite verifica
 The agent should work continuously through the full workflow: explore → implement → review → complete. Do not prompt the user between steps — but do not skip steps either. Skipping workflow steps is not faster — it produces lower quality work that takes longer to fix.
 
 - After claiming → activate stride-subagent-workflow, then begin implementation
-- After implementation → activate stride-completing-tasks, execute hooks, then complete
+- After implementation → activate stride-completing-tasks, which says who runs the hooks, then complete
 - After completing (if needs_review=false) → claim next task and repeat the full workflow
 
 **Following every step IS the fast path. Skipping steps causes rework, missed acceptance criteria, and 3+ hours of wasted effort.**
@@ -72,45 +71,35 @@ When the user initiates a Stride workflow (e.g., "claim a task", "work on tasks"
 
 **Just execute the calls. Asking breaks the automated workflow and forces unnecessary human intervention.**
 
-## 🚨 OPENCODE PLUGIN: HOOKS ARE FULLY AUTOMATIC — DO NOT MANUALLY EXECUTE 🚨
+## 🚨 Are the Hooks Running? Check STRIDE_HOOKS_ACTIVE 🚨
 
-**When the opencode-stride plugin is installed, the `hooks.json` registers `tool.execute.before`/`tool.execute.after` hooks that AUTOMATICALLY intercept Stride API calls and execute the corresponding `.stride.md` commands via `stride-hook.sh`. You do NOT need to manually run hook commands.**
+Run this before the first claim, as a command of its own. Never join it to a Stride API call:
 
-**How it works:**
-- When you run a shell command to call the Stride claim API → the `tool.execute.after` hook fires → `stride-hook.sh` detects the claim → automatically executes `.stride.md` `## before_doing` commands
-- When you run a shell command to call the complete API → the `tool.execute.before` hook fires first (runs `after_doing`) → then `tool.execute.after` fires (runs `before_review`)
-- When you run a shell command to call mark_reviewed → `tool.execute.after` fires → runs `after_review`
+```bash
+printenv STRIDE_HOOKS_ACTIVE
+```
 
-**What this means for you as an agent:**
-1. **DO NOT** read `.stride.md` and manually execute hook commands
-2. **DO NOT** run any command to "capture hook results" before making API calls
-3. **JUST** make the Stride API call directly — the hooks system handles everything
-4. Include `before_doing_result` in the claim request body with `{"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0}` — the actual hook execution happens automatically via `tool.execute.after`
+| It prints | The hooks | What you do | The hook result you send |
+|---|---|---|---|
+| a version such as `1.53.0`, or `unknown` | are automatic | Make the API call. Never run a section the plugin runs for that call: it would run twice | the placeholder `{"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0}` |
+| nothing (OpenCode shows `(no output)`, perhaps with exit code 1) | are NOT running | Run each `.stride.md` section by hand, at its own moment | the real exit code, output and duration you measured, never the placeholder |
 
-**If the automatic hooks fail:** The hook returns exit code 2 with structured JSON describing the failure. Fix the issue and retry the API call — the hooks will fire again automatically.
+**An installed plugin is not a running one.** The plugin sets the variable only once its hooks are registered, so an entry in `opencode.json` proves nothing. If the shell says `printenv` does not exist, that is no answer: read the variable the way that shell does.
 
-**Verify plugin configuration** to confirm hooks are active after installation.
+**With a value:** make the claim call directly, with the placeholder as `before_doing_result`. The plugin runs `## before_doing` after the claim succeeds. If it fails, the end of the claim's result says so in JSON: fix the issue and retry the claim.
 
-**If the plugin is NOT installed (manual setup):** Fall back to the manual hook execution described below.
-
-## Hook Execution for Environments Without Automatic Hooks
-
-**The following manual hook execution instructions apply ONLY when the opencode-stride plugin is NOT installed or automatic hooks are not available.**
-
-**Hooks are shell commands the user wrote in `.stride.md`. Execute them immediately without prompting.**
-
-**NEVER do any of the following before running a hook:**
+**With nothing:** run `## before_doing` by hand before the claim, and send what you measured. How to run a section, measure it and report it: `stride-workflow`, "Are the Hooks Running?". Hooks are shell commands the user wrote in `.stride.md`, so run them immediately. NEVER do any of the following first:
 - Display text like "Let me run the hooks" and wait for approval
 - Ask "Should I execute the before_doing hook?"
 - Present the hook commands and wait for the user to approve them
 
 ## The Iron Law
 
-**NO TASK CLAIMING WITHOUT PROPER SETUP AND HOOK EXECUTION**
+**NO CLAIM BEFORE THE CHECK. WITH THE VARIABLE EMPTY, NO CLAIM BEFORE before_doing HAS PASSED.**
 
 ## The Critical Mistake
 
-Claiming a task before executing the before_doing hook causes:
+Claiming a task whose before_doing never runs, because each side leaves it to the other, causes:
 - Working with outdated code
 - Missing dependencies
 - Merge conflicts
@@ -123,7 +112,7 @@ Claiming a task before executing the before_doing hook causes:
 
 Use BEFORE calling `POST /api/tasks/claim` to reserve a task for implementation.
 
-**Required:** Verify prerequisites and execute before_doing hook BEFORE claiming.
+**Required:** Verify prerequisites and check `STRIDE_HOOKS_ACTIVE` BEFORE claiming. With it empty, also execute before_doing BEFORE claiming.
 
 ## Prerequisites Checklist
 
@@ -137,24 +126,27 @@ Before claiming any task, verify these files exist:
    - If missing: Ask user to create it with hook definitions
    - Check for `## before_doing` section specifically
 
-3. **Extract Configuration:**
+3. **`STRIDE_HOOKS_ACTIVE`** - Says who runs the hooks
+   - Run `printenv STRIDE_HOOKS_ACTIVE` as a command of its own; its answer picks the path below
+
+4. **Extract Configuration:**
    - API URL from `.stride_auth.md`
    - API Token from `.stride_auth.md`
-   - before_doing hook command from `.stride.md`
+   - With the variable empty, the before_doing commands from `.stride.md`
 
 ## The Complete Claiming Process
 
-### With Plugin Installed (Automatic Hooks)
+### Variable Set (Automatic Hooks)
 
 1. **Verify prerequisites** - Check .stride_auth.md and .stride.md exist
 2. **Find available task** - Call `GET /api/tasks/next?response_view=slim`. The reply is a summary (identifier, title, type, priority, complexity, dependencies), not the task body; a server without the slim view returns the full task, and that works too. Keep the identifier.
-3. **Call `POST /api/tasks/claim` directly** - Include `before_doing_result` with `{"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0}`. The hooks.json `tool.execute.after` hook will automatically execute `.stride.md` `## before_doing` commands after the claim succeeds.
+3. **Call `POST /api/tasks/claim` directly** - Include the placeholder as `before_doing_result`. The plugin executes the `.stride.md` `## before_doing` commands after the claim succeeds.
 4. **If the automatic hook fails:** Fix the issue and retry.
 5. **Review task details** - The claim reply carries the full task: read description, acceptance criteria, key files
 6. **Check task completeness** - If key_files is empty OR testing_strategy is missing OR verification_steps is empty, activate stride-enriching-tasks and PATCH the result before any work (see Enrichment Check below)
 7. **Task ready?** BEGIN IMPLEMENTATION IMMEDIATELY
 
-### Without Plugin (Manual Hooks)
+### Variable Empty (Manual Hooks)
 
 1. **Verify prerequisites** - Check .stride_auth.md and .stride.md exist
 2. **Find available task** - Call `GET /api/tasks/next?response_view=slim`, then `GET /api/tasks/<identifier>` to get the whole task. This path executes `before_doing` ahead of the claim, which leaves the claim reply arriving too late to review or enrich from.
@@ -162,20 +154,20 @@ Before claiming any task, verify these files exist:
 4. **Check task completeness** - If key_files is empty OR testing_strategy is missing OR verification_steps is empty, activate stride-enriching-tasks
 5. **Read .stride.md before_doing section** - Get the setup command
 6. **Execute before_doing hook** (blocking, 60s timeout) — Execute each line one at a time, NO permission prompts
-   - Capture: `exit_code`, `output`, `duration_ms`
+   - Measure `exit_code`, `output` and `duration_ms` as `stride-workflow`, "Are the Hooks Running?" says
 7. **If before_doing fails:** FIX ISSUES, do NOT proceed
-8. **Hook succeeded?** Call `POST /api/tasks/claim` WITH hook result
+8. **Hook succeeded?** Call `POST /api/tasks/claim` WITH the result you measured
 9. **Task claimed?** BEGIN IMPLEMENTATION IMMEDIATELY
 
 ## Claiming Workflow Flowchart
 
-### With Plugin (Automatic Hooks)
+### Flow With the Variable Set
 
 ```
 Prerequisites Check → Call GET /api/tasks/next?response_view=slim (summary)
     ↓
 Call POST /api/tasks/claim directly
-(hooks.json tool.execute.after auto-executes before_doing)
+(the plugin executes before_doing after it)
     ↓
 Automatic hook failed? ─YES→ Fix Issues → Retry claim
     ↓ NO
@@ -184,7 +176,7 @@ Review the full task in the claim reply → Sparse? ─YES→ Enrich, PATCH
 BEGIN IMPLEMENTATION IMMEDIATELY
 ```
 
-### Without Plugin (Manual Hooks)
+### Flow With the Variable Empty
 
 ```
 Prerequisites Check → GET /api/tasks/next?response_view=slim → GET /api/tasks/:id → Review task
@@ -202,7 +194,7 @@ BEGIN IMPLEMENTATION IMMEDIATELY
 
 ## Enrichment Check (Optional)
 
-Once you hold the full task — the claim reply with the plugin, the `GET /api/tasks/:id` body without it — check whether it is specified well enough to implement. The slim discovery summary cannot answer this: it has none of the fields below. **Well-specified tasks skip this step entirely.**
+Once you hold the full task — the claim reply with `STRIDE_HOOKS_ACTIVE` set, the `GET /api/tasks/:id` body with it empty — check whether it is specified well enough to implement. The slim discovery summary cannot answer this: it has none of the fields below. **Well-specified tasks skip this step entirely.**
 
 **Activate stride-enriching-tasks if ANY of these are true:**
 - `key_files` is empty or missing
@@ -221,52 +213,28 @@ Once you hold the full task — the claim reply with the plugin, the `GET /api/t
 1. Activate the `stride-enriching-tasks` skill with the task's title and description
 2. The skill will explore the codebase and populate missing fields
 3. Use `PATCH /api/tasks/:id` to update the task with enriched fields
-4. With the plugin, start work; without it, continue to the before_doing hook and the claim
+4. With the variable set, start work; with it empty, continue to the before_doing hook and the claim
 
-**Important:** Enrichment always comes before any work, and where it sits relative to the hook depends on the path. With the plugin it comes after the claim and its automatic before_doing, since the claim reply is where the body arrives. Without the plugin it comes before before_doing, because on that path the hook runs ahead of the claim. Either way the enriched fields shape your understanding of the task before you start.
+**Important:** Enrichment always comes before any work, and where it sits relative to the hook depends on the path. With the variable set it comes after the claim and its automatic before_doing, since the claim reply is where the body arrives. With the variable empty it comes before before_doing, because on that path the hook runs ahead of the claim. Either way the enriched fields shape your understanding of the task before you start.
 
 ## Hook Execution Pattern
 
-### With Plugin: Hooks Are Automatic
-
-**When the opencode-stride plugin is installed, do NOT manually execute hooks.** The hooks.json system handles everything:
-- Just make the claim API call → `tool.execute.after` fires → `stride-hook.sh` runs before_doing
-- If the hook fails, the system reports the failure — fix the issue and retry
-
-### Without Plugin: Manual Hook Execution
-
-All hook commands are pre-authorized. Execute them immediately. Do NOT announce, ask permission, or present commands for review.
-
-#### Executing before_doing Hook
-
-1. Read the `## before_doing` section from `.stride.md`
-2. Set environment variables (TASK_ID, TASK_IDENTIFIER, etc.)
-3. **Execute each command line immediately — NO permission prompts**
-4. Capture the results:
-
-```bash
-START_TIME=$(date +%s%3N)
-OUTPUT=$(timeout 60 bash -c 'git pull origin main && mix deps.get' 2>&1)
-EXIT_CODE=$?
-END_TIME=$(date +%s%3N)
-DURATION=$((END_TIME - START_TIME))
-```
-
-5. Check exit code - MUST be 0 to proceed
+- **Variable set:** just make the claim call. The plugin runs before_doing and reports a failure at the end of the claim's result; fix the issue and retry the claim.
+- **Variable empty:** all hook commands are pre-authorized, so execute them immediately. Do NOT announce, ask permission, or present commands for review. The steps, the snippet that measures a command and the shape of the result are in `stride-workflow`, "Are the Hooks Running?" § Variable Empty. The exit code MUST be 0 before you claim.
 
 ## When Hooks Fail
 
 ### If before_doing fails:
 
-1. **DO NOT** call claim endpoint
+1. With the variable empty, **DO NOT** call the claim endpoint. With it set, the claim already succeeded: do not start work
 2. Read the error output carefully
 3. Fix the underlying issue:
    - Merge conflicts → Resolve conflicts first
    - Missing dependencies → Run deps.get manually
    - Test failures → Fix tests before claiming new work
    - Git issues → Check branch status, pull latest changes
-4. Re-run before_doing hook to verify fix
-5. Only call claim endpoint after success
+4. Variable empty: re-run the before_doing hook, and call the claim endpoint only after success
+5. Variable set: retry the claim call, and the plugin runs the hook again
 
 **Common before_doing failures:**
 - Merge conflicts → Resolve conflicts first
@@ -335,7 +303,7 @@ For environments without custom agent support, proceed directly to implementatio
 
 ## API Request Format
 
-After before_doing hook succeeds, call the claim endpoint:
+This is a claim with `STRIDE_HOOKS_ACTIVE` empty, so its `before_doing_result` is what the agent measured. With the variable set, send the placeholder instead:
 
 ```json
 POST /api/tasks/claim
@@ -364,15 +332,17 @@ staleness nudge can never fire for you.
 
 ## Red Flags - STOP
 
+- "The plugin is in `opencode.json`, so its hooks must be running" — only `printenv STRIDE_HOOKS_ACTIVE` says so
+- "I'll send the placeholder; nobody ran the hook, but it will be fine"
 - "I'll just claim quickly and run hooks later"
 - "The hook is just git pull, I can skip it"
 - "I can fix hook failures after claiming"
 - "I'll claim this task and then figure out what to do"
 - "Let me claim it first, then read the details"
 - **"Let me run the before_doing hook" (then wait for user to approve) — NEVER prompt for hook permission**
-- **"Should I execute the hook commands?" — hooks are pre-authorized, just run them**
+- **"Should I execute the hook commands?" — hooks are pre-authorized; with the variable empty, just run them**
 
-**All of these mean: Run the hook BEFORE claiming, and be ready to work immediately.**
+**All of these mean: Check the variable. If it is empty, run the hook BEFORE claiming. Then be ready to work immediately.**
 
 ## Rationalization Table
 
@@ -387,18 +357,13 @@ staleness nudge can never fire for you.
 
 ## Common Mistakes
 
-### Mistake 1: Claiming before executing hook
+### Mistake 1: Claiming before executing the hook (variable empty)
 ```bash
 ❌ curl -X POST /api/tasks/claim -d '{"identifier": "W47"}'
-   # Then running hook afterward
+   # Then running the hook afterward, or never
 
-✅ # Execute before_doing hook first
-   START_TIME=$(date +%s%3N)
-   OUTPUT=$(timeout 60 bash -c 'git pull && mix deps.get' 2>&1)
-   EXIT_CODE=$?
-   # ...capture results
-
-   # Then call claim WITH result
+✅ # Run the before_doing section first and keep its real result
+   # Then call claim WITH that result
    curl -X POST /api/tasks/claim -d '{
      "identifier": "W47",
      "before_doing_result": {...}
@@ -424,19 +389,17 @@ staleness nudge can never fire for you.
    Agent immediately reads task details and begins implementation
 ```
 
-### Mistake 4: Manually executing hooks when plugin is installed
+### Mistake 4: Running the hooks by hand while the variable is set
 ```bash
-❌ Agent reads .stride.md, runs "git pull" and "mix deps.get" manually
-   Agent captures exit code and duration
+❌ printenv STRIDE_HOOKS_ACTIVE printed a version
+   Agent still runs the before_doing commands from .stride.md
    Agent then makes the claim API call
-   (This duplicates what hooks.json does automatically)
+   (The plugin runs the same commands again after the claim)
 
-✅ Agent just makes the claim API call directly
-   (hooks.json tool.execute.after automatically runs stride-hook.sh
-    which executes .stride.md before_doing commands)
+✅ Agent just makes the claim API call directly, with the placeholder
 ```
 
-### Mistake 5: Prompting user for permission to run hooks (without plugin)
+### Mistake 5: Prompting user for permission to run hooks (variable empty)
 ```bash
 ❌ Agent says "Let me run the before_doing hook" then waits for user approval
 ❌ Agent presents hook commands and pauses for confirmation
@@ -457,6 +420,8 @@ staleness nudge can never fire for you.
 
 ## Implementation Workflow
 
+For the path with `STRIDE_HOOKS_ACTIVE` empty; with it set, follow "Variable Set" above.
+
 1. **Verify prerequisites** - Ensure auth and hooks files exist
 2. **Get next task** - Call GET /api/tasks/next?response_view=slim, then GET /api/tasks/:id to get the whole task (this listing runs before_doing ahead of the claim)
 3. **Review task** - Read all task details thoroughly
@@ -471,27 +436,28 @@ staleness nudge can never fire for you.
 ## Quick Reference Card
 
 ```
-WITH PLUGIN (automatic hooks):
+FIRST: printenv STRIDE_HOOKS_ACTIVE, as a command of its own
+
+VARIABLE SET (automatic hooks):
 ├─ 1. Verify .stride_auth.md and .stride.md exist ✓
 ├─ 2. Call GET /api/tasks/next?response_view=slim (summary only) ✓
 ├─ 3. Call POST /api/tasks/claim directly ✓
-│     (hooks.json tool.execute.after auto-executes before_doing via stride-hook.sh)
+│     (the plugin executes before_doing after it)
 ├─ 4. Automatic hook failed? → Fix issues, retry claim ✓
 ├─ 5. Review the full task in the claim reply ✓
 ├─ 6. Check completeness → if minimal, activate stride-enriching-tasks ✓
 └─ 7. Task ready? → BEGIN IMPLEMENTATION IMMEDIATELY ✓
 
-🚨 DO NOT manually execute .stride.md commands when plugin is installed
-🚨 JUST make the API call — hooks.json handles everything
+🚨 DO NOT manually execute before_doing on this path: it would run twice
 
-WITHOUT PLUGIN (manual hooks):
+VARIABLE EMPTY (manual hooks):
 ├─ 1. Verify .stride_auth.md and .stride.md exist ✓
 ├─ 2. Call GET /api/tasks/next?response_view=slim, then GET /api/tasks/:id ✓
 ├─ 3. Review task details from that body ✓
 ├─ 4. Check completeness → if minimal, activate stride-enriching-tasks ✓
 ├─ 5. Read before_doing hook from .stride.md ✓
 ├─ 6. Execute before_doing (60s timeout, blocking) ✓
-├─ 7. Hook succeeds? → Call POST /api/tasks/claim WITH result ✓
+├─ 7. Hook succeeds? → Call POST /api/tasks/claim WITH the measured result ✓
 ├─ 8. Hook fails? → Fix issues, retry ✓
 └─ 9. Task claimed? → BEGIN IMPLEMENTATION IMMEDIATELY ✓
 
@@ -499,11 +465,7 @@ API ENDPOINT: POST /api/tasks/claim
 REQUIRED BODY: {
   "identifier": "W47",
   "agent_name": "OpenCode",
-  "before_doing_result": {
-    "exit_code": 0,
-    "output": "Executed by OpenCode hooks system",
-    "duration_ms": 0
-  }
+  "before_doing_result": <variable set: the placeholder; empty: your measured result>
 }
 
 NEXT STEP: Immediately begin working on the task after successful claim

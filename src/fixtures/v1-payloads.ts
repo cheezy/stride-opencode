@@ -5,6 +5,8 @@
 //   packages/opencode/src/session/tools.ts, lines 104-126
 // - the shell tool's result, and its text for a silent command:
 //   packages/opencode/src/tool/shell.ts, lines 575-594
+// - shell.env, and how its result is laid over V1's own environment:
+//   packages/opencode/src/tool/shell.ts, `shellEnv`
 // - the shell tool's name, still "bash" in V1:
 //   packages/opencode/src/tool/shell/id.ts
 // - the argument of server():
@@ -56,6 +58,11 @@ export function v1After(
   const output = stdout || "(no output)";
   const [input, result] = v1AfterArgs({ command }, output, ids);
   return [input, { ...result, title: command, metadata: { output, exit: 0, truncated: false } }];
+}
+
+/** The two arguments of shell.env. V1 starts from an empty `env` and lays the result over its own. */
+export function v1ShellEnv(cwd: string): [{ cwd: string; sessionID: string; callID: string }, { env: Record<string, string> }] {
+  return [{ cwd, sessionID: V1_IDS.sessionID, callID: V1_IDS.callID }, { env: {} }];
 }
 
 /** The argument of server(). V1 reports "/" as the worktree outside version control. */

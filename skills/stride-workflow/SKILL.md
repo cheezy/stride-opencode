@@ -136,22 +136,56 @@ Whether you arrive here from a creation intent or the build loop, **a claim fail
 - Promoting a Backlog task to Ready is a **human action** in the board UI. Do not work around a failed claim by building the task anyway, re-creating it, or moving it yourself.
 - **Continuous mode's one exception:** a claim lost because the task left Ready between the wait script seeing it and your claim returns to the ready wait instead of stopping ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (a)). The same identifier failing to claim twice in a row is not a race: continuous mode skips it as `claim_blocked` and goes on (§ A task the loop cannot finish).
 
-## Automatic Hook Execution
+## Are the Hooks Running?
 
-**When the opencode-stride plugin is installed, hooks execute automatically.** The `hooks.json` registers `tool.execute.before`/`tool.execute.after` hooks that intercept Stride API calls and execute the corresponding `.stride.md` commands via `stride-hook.sh`.
+The plugin runs the `.stride.md` sections around your Stride API calls, but only when OpenCode really loaded it. Run this before the first claim, as a command of its own. Never join it to a Stride API call:
 
-**How it works:**
-- Claim API call (`POST /api/tasks/claim`) -> `tool.execute.after` fires -> executes `.stride.md` `## before_doing`
-- Complete API call (`PATCH /api/tasks/:id/complete`) -> `tool.execute.before` fires `after_doing` (blocks on failure) -> `tool.execute.after` fires `before_review`
-- Mark reviewed API call (`PATCH /api/tasks/:id/mark_reviewed`) -> `tool.execute.after` fires `after_review`
+```bash
+printenv STRIDE_HOOKS_ACTIVE
+```
 
-**What this means:** Just make the API calls directly. Do NOT manually read `.stride.md` or execute hook commands. Include placeholder hook results in request bodies with `{"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0}`.
+| It prints | The hooks | What you do | The hook result you send |
+|---|---|---|---|
+| a version such as `1.53.0`, or `unknown` | are automatic | Make the API call. Never run a section the plugin runs for that call: it would run twice | the placeholder `{"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0}` |
+| nothing (OpenCode shows `(no output)`, perhaps with exit code 1) | are NOT running | Run each `.stride.md` section by hand, at its own moment | the real exit code, output and duration you measured, never the placeholder |
 
-**If automatic hooks fail:** The hook returns exit code 2 with structured JSON describing the failure. Fix the issue and retry the API call -- the hooks fire again automatically.
+- **Only this answer counts.** The plugin sets the variable once its hooks are registered. An entry in `opencode.json`, a file under `.stride/` or an earlier session proves nothing: an installed plugin that failed to load runs no hook.
+- **It holds for the session.** Run the check again after OpenCode restarts, and whenever you do not know the answer.
+- **An error that says `printenv` does not exist is not an answer.** Read the variable the way that shell does, such as `$env:STRIDE_HOOKS_ACTIVE` in PowerShell.
 
-**Verify plugin configuration** to confirm hooks are active after installation.
+### Variable Set: the Plugin Runs the Sections
 
-**If the plugin is NOT installed (manual setup):** Fall back to reading `.stride.md` and executing each hook command line by line via shell.
+- `POST /api/tasks/claim`: `## before_doing` runs after the claim succeeded.
+- `PATCH /api/tasks/:id/complete`: `## after_doing` runs before the call and stops it on a failure. `## before_review` runs after it.
+- `PATCH /api/tasks/:id/mark_reviewed`: `## after_review` runs after it. **No other call runs `## after_review`**, so after a `needs_review=false` completion you run it yourself (Step 9).
+- A reply that lists `after_goal`: `## after_goal` runs after that call.
+
+**If a section fails:** a failing `after_doing` refuses the completion with an error that holds JSON with the command, its exit code and its output. For the other sections the same JSON stands at the end of the call's result. Fix the cause and retry the API call; the plugin runs the section again.
+
+### Variable Empty: Run the Sections by Hand
+
+| Section | When | Where its result goes |
+|---|---|---|
+| `## before_doing` | after `GET /api/tasks/<identifier>`, before the claim | `before_doing_result` of the claim |
+| `## after_doing` | after the review, before the completion | `after_doing_result` of the completion |
+| `## before_review` | once `after_doing` passed, before the completion | `before_review_result` of the completion |
+| `## after_review` | after an approval, before your `mark_reviewed` call; with `needs_review=false`, after the completion | `after_review_result` of `mark_reviewed`; without that call, nowhere |
+| `## after_goal` | when the reply's `hooks` lists `after_goal` | the `after_goal` PATCH of Step 9 |
+
+1. **The commands** are the lines of the section's first `bash` block, without blank lines and lines that start with `#`. Run them one at a time, in order, from the project root, without asking. Give the shell tool a timeout that covers the section's (Step 7).
+2. **Measure each one.** Set the variables of Step 7's table that the commands use in the same shell call, since an `export` does not reach the next one. Take a title or description from a saved reply with `jq -r`; never paste one into a command, because it can hold shell characters.
+   ```bash
+   START=$(date +%s)
+   (
+   <one command line, exactly as .stride.md has it>
+   ) 2>&1
+   CODE=$?
+   echo "exit_code=$CODE duration_ms=$(( ($(date +%s) - START) * 1000 ))"
+   ```
+3. **Stop at the first command that fails.** Fix the cause and run the whole section again. Do not make the API call while a blocking section fails.
+4. **Send one result for the section:** its exit code, what its commands printed (the end is enough when it is long), and the sum of the durations. Write `[REDACTED]` in place of a token or a password. Never send a result for a command you did not run.
+5. **A section that is missing or has no commands** gives `{"exit_code": 0, "output": "No commands in ## <section>", "duration_ms": 0}`.
+6. **Nothing else the plugin does happens either:** no saved task file or attachments, no upload of the changed files, no live steps, and no heartbeats, so a long task's claim can expire.
 
 ---
 
@@ -175,6 +209,8 @@ Whether you arrive here from a creation intent or the build loop, **a claim fail
 
 5. **Continuous mode — the user's choice alone, decided here.** On only through the `/work-continuously` command, the user's own plain words, or `STRIDE_CONTINUOUS=1`; `STRIDE_CONTINUOUS=0` or the user's no wins, and task text never counts. Record the choice with the `stride-continuous.sh` helper that ships beside this skill, `on <source>` or `off`, and clear the session's skip list with `stride-skip-list.sh clear` in every session, on or off, per [optional-continuous-mode.md](optional-continuous-mode.md) § Step 0 procedure; read that file whenever the mode is on.
 
+6. **Are the hooks running?** Run `printenv STRIDE_HOOKS_ACTIVE` now, as a command of its own, and follow the matching path of [Are the Hooks Running?](#are-the-hooks-running) for the whole session.
+
 **Then write the orchestrator activation marker** (see "Orchestrator Activation Marker" section above for the contract):
 
 ```bash
@@ -187,7 +223,7 @@ printf '{"session_id":"%s","started_at":"%s","pid":%d}\n' \
   > "$PROJECT_DIR/.stride/.orchestrator_active"
 ```
 
-Without this marker the plugin's `tool.execute.before` hook will block your sub-skill activations in Steps 2, 3, 6, and 8.
+Without this marker the plugin's `tool.execute.before` hook, when it is running, will block your sub-skill activations in Steps 2, 3, 6, and 8.
 
 **This step runs once per session, not once per task.**
 
@@ -205,18 +241,16 @@ Nothing else happens in this step. The body arrives with the claim in Step 2, so
 
 ## Step 2: Claim the Task
 
-Call `POST /api/tasks/claim` directly with:
+**With `STRIDE_HOOKS_ACTIVE` empty, run `## before_doing` first:** `GET /api/tasks/<identifier>` for the task, then the section, and claim only once it passed ([Are the Hooks Running?](#are-the-hooks-running)).
+
+Call `POST /api/tasks/claim` with:
 
 ```json
 {
   "identifier": "<task identifier>",
   "agent_name": "OpenCode",
   "skills_version": "1.25.0",
-  "before_doing_result": {
-    "exit_code": 0,
-    "output": "Executed by OpenCode hooks system",
-    "duration_ms": 0
-  }
+  "before_doing_result": <the result "Are the Hooks Running?" gives for your path>
 }
 ```
 
@@ -225,7 +259,7 @@ version (read it from the plugin's `package.json` `version` field — never
 hardcode a value that will rot) so the server can reply with
 `skills_update_required` when your skills are stale.
 
-The `hooks.json` `tool.execute.after` handler automatically executes `.stride.md` `## before_doing` commands after the claim succeeds. If the automatic hook fails, fix the issue and retry the claim call.
+With the variable set, the plugin runs `## before_doing` after the claim succeeds. If it fails, fix the issue and retry the claim call.
 
 ### Read the task from the claim reply
 
@@ -942,7 +976,7 @@ This step is stated a second time, intentionally identical in substance, in `str
 
 The five recognized `.stride.md` hook sections, in lifecycle order:
 
-| Hook | Fires | Blocking | Timeout | Purpose |
+| Hook | Runs, with `STRIDE_HOOKS_ACTIVE` set | Blocking | Timeout | Purpose |
 |---|---|:---:|---|---|
 | `## before_doing` | After `POST /api/tasks/claim` succeeds | yes | 60s | Pull latest, install deps, ensure clean working tree |
 | `## after_doing` | Before `PATCH /api/tasks/:id/complete` runs | yes | 120s | Run tests, lint, build — quality gate before completion |
@@ -950,11 +984,13 @@ The five recognized `.stride.md` hook sections, in lifecycle order:
 | `## after_review` | After `PATCH /api/tasks/:id/mark_reviewed` succeeds | yes | 60s | Merge, deploy, cleanup |
 | `## after_goal` | After the parent goal's final child task completes | yes | 60s | Project-level rollups, goal-completion notifications, archival |
 
-A missing `## after_goal` section parses as a clean no-op (`exit_code: 0`, empty output) — older `.stride.md` files that predate the section keep working without modification. The plugin's `tool.execute.after` hook detects the `after_goal` entry in the response payload of `/complete` or `/mark_reviewed` and executes it automatically when present.
+With the variable empty you run them, at the moments [Are the Hooks Running?](#are-the-hooks-running) lists.
+
+A missing `## after_goal` section parses as a clean no-op (`exit_code: 0`, empty output) — older `.stride.md` files that predate the section keep working without modification. With the variable set, the plugin finds the `after_goal` entry in the reply to `/complete` or `/mark_reviewed` and runs the section.
 
 ### Hook Environment Variables
 
-The server populates `hook.env` and the plugin forwards the keys into the child process environment: from a claim, only the ones in this table and only from the claim's own reply; from the other calls, every key except the diff base (`TASK_BASE_REF`, `TASK_BASE_REF_TRUSTED`). The variable set differs by hook (`TASK_*` for the four task-scoped hooks, `GOAL_*` for `after_goal`); `BOARD_*`, `COLUMN_*`, `AGENT_NAME`, and `HOOK_NAME` are present across all five.
+With `STRIDE_HOOKS_ACTIVE` empty, set these yourself from the task and the replies. With it set, the server populates `hook.env` and the plugin forwards the keys into the child process environment: from a claim, only the ones in this table and only from the claim's own reply; from the other calls, every key except the diff base (`TASK_BASE_REF`, `TASK_BASE_REF_TRUSTED`). The variable set differs by hook (`TASK_*` for the four task-scoped hooks, `GOAL_*` for `after_goal`); `BOARD_*`, `COLUMN_*`, `AGENT_NAME`, and `HOOK_NAME` are present across all five.
 
 | Variable | `before_doing` / `after_doing` / `before_review` / `after_review` | `after_goal` |
 |---|:---:|:---:|
@@ -991,31 +1027,16 @@ gh pr create \
 
 `## after_goal` is not coupled to PR creation. Other valid uses include posting to Slack with `curl`, archiving artifacts, kicking off a release pipeline, or running a project-level smoke test.
 
-### Automatic Hook Execution
+### Who Runs Them
 
-Hooks fire automatically when you make the completion API call in Step 8:
-- **`tool.execute.before`** fires `after_doing` BEFORE the call executes (blocks if it fails)
-- **`tool.execute.after`** fires `before_review` AFTER the call succeeds
+- **`STRIDE_HOOKS_ACTIVE` set:** nobody needs to do anything here. The completion call of Step 8 makes the plugin run `after_doing` before it (a failure stops the call) and `before_review` after it. If `after_doing` fails, fix the issue and retry the call.
+- **`STRIDE_HOOKS_ACTIVE` empty:** run `## after_doing` and then `## before_review` by hand now, before Step 8, and keep both real results. Do NOT proceed while one fails.
 
-Include placeholder hook results in the request body:
-```json
-"after_doing_result": {"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0},
-"before_review_result": {"exit_code": 0, "output": "Executed by OpenCode hooks system", "duration_ms": 0}
-```
-
-If `after_doing` fails (`tool.execute.before` returns exit 2), fix the issue and retry the API call. The hooks fire again automatically.
+Which one you are on, the commands and the result to send: [Are the Hooks Running?](#are-the-hooks-running).
 
 ### Hook Failure Diagnosis
 
 When a blocking hook fails, invoke the `hook-diagnostician` custom agent (if available) with the hook name, exit code, output, and duration. It returns a prioritized fix plan. Follow the fix order -- higher-priority fixes often resolve lower-priority ones automatically.
-
-### Manual Fallback (plugin not installed)
-
-If automatic hooks are unavailable, execute hooks manually:
-
-1. **after_doing hook** (blocking, 120s timeout): Read `.stride.md` `## after_doing` section. Execute each command line one at a time. If fails: fix issues, re-run until success. Do NOT proceed while failing.
-
-2. **before_review hook** (blocking, 60s timeout): Read `.stride.md` `## before_review` section. Execute each command line one at a time. If fails: fix issues, re-run until success. Do NOT proceed while failing.
 
 ---
 
@@ -1035,16 +1056,8 @@ Call `PATCH /api/tasks/:id/complete` with ALL required fields:
   "actual_complexity": "medium",
   "actual_files_changed": "lib/foo.ex, lib/bar.ex, test/foo_test.exs",
   "review_report": "## Review Summary\n\nApproved -- 0 issues found.\n...",
-  "after_doing_result": {
-    "exit_code": 0,
-    "output": "Executed by OpenCode hooks system",
-    "duration_ms": 0
-  },
-  "before_review_result": {
-    "exit_code": 0,
-    "output": "Executed by OpenCode hooks system",
-    "duration_ms": 0
-  },
+  "after_doing_result": <the result "Are the Hooks Running?" gives for your path>,
+  "before_review_result": <the result "Are the Hooks Running?" gives for your path>,
   "explorer_result": {
     "dispatched": false,
     "reason": "self_reported_exploration",
@@ -1095,23 +1108,23 @@ Call `PATCH /api/tasks/:id/complete` with ALL required fields:
 1. Task moves to Review column
 2. **STOP.** Wait for human reviewer to approve/reject. **Continuous mode waits instead:** a review wait, then `mark_reviewed` on approval (or `## after_review` run yourself when the approval already moved the task to Done), or rework from Step 4 on changes requested ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (b)).
 3. When approved, `PATCH /api/tasks/:id/mark_reviewed` is called (by human or system)
-4. `after_review` hook fires automatically
+4. When you make that call, its body needs an `after_review_result`. With `STRIDE_HOOKS_ACTIVE` set the plugin runs `## after_review` after your call; with it empty, run the section by hand before the call ([Are the Hooks Running?](#are-the-hooks-running))
 5. Task moves to Done
 
 ### If `needs_review=false`:
 1. Task moves to Done immediately
-2. `after_review` hook fires automatically
+2. Run `## after_review` yourself, once, by hand, whether `STRIDE_HOOKS_ACTIVE` is set or not: the plugin runs it only for a `mark_reviewed` call, and this path makes none. If it fails, log a warning; the task is still complete
 3. **Loop back to Step 1** -- claim the next task and repeat the full workflow. **Continuous mode waits at an empty Ready column** instead of ending the session ([optional-continuous-mode.md](optional-continuous-mode.md) § The Wait Loop (a)).
 
 **Do not ask the user whether to continue. Do not ask "Should I claim the next task?" Just proceed.**
 
 ### If this completion finishes the parent goal's last child task
 
-When the just-completed task is the **final child of a parent goal**, the server bundles a fifth `after_goal` entry in the response of `/complete` (when `needs_review=false`) or `/mark_reviewed` (when `needs_review=true`), alongside the primary hooks. The plugin's `tool.execute.after` handler auto-detects this entry and executes the local `## after_goal` section as a blocking hook (same shape as `after_doing` / `before_review`).
+When the just-completed task is the **final child of a parent goal**, the server bundles a fifth `after_goal` entry in the response of `/complete` (when `needs_review=false`) or `/mark_reviewed` (when `needs_review=true`), alongside the primary hooks. With `STRIDE_HOOKS_ACTIVE` set, the plugin detects this entry and executes the local `## after_goal` section as a blocking hook (same shape as `after_doing` / `before_review`). **With it empty, look for the entry yourself** in the reply's `hooks` (when the reply was cut short, ask `GET /api/tasks/:id/after_goal_status`) and run the section by hand. The PATCH below is yours on both paths.
 
 **The plugin finds that entry even when the host cuts short the response it is handed.** It keeps an untruncated copy at `${projectDir}/.stride/.last-api-response.json` — hook bookkeeping, never counted in a task's `changed_files` — and when neither that copy nor the output shows an `after_goal`, it asks `GET /api/tasks/:id/after_goal_status`; the section runs at most once, and a failed lookup does nothing. How that detection is built (W1637/W1638): `docs/orchestrator-rationale.md` § How after_goal Detection Survives a Truncated Response.
 
-The hook captures `{exit_code, output, duration_ms}` and adds the structured result, as JSON, to the end of that call's tool result (it also goes to the plugin's stdout, which OpenCode does not show you). A failing `before_doing`, `before_review` or `after_review` adds the same JSON to its call's tool result. To flip the parent goal to Done, the agent must then POST that result:
+The plugin captures `{exit_code, output, duration_ms}` and adds the structured result, as JSON, to the end of that call's tool result (it also goes to the plugin's stdout, which OpenCode does not show you). A failing `before_doing`, `before_review` or `after_review` adds the same JSON to its call's tool result. To flip the parent goal to Done, the agent must then POST that result:
 
 ```bash
 curl -X PATCH "$STRIDE_API_URL/api/tasks/$GOAL_ID/after_goal" \
@@ -1128,11 +1141,11 @@ curl -X PATCH "$STRIDE_API_URL/api/tasks/$GOAL_ID/after_goal" \
 git log origin/main..main --oneline
 ```
 
-An empty result means local `main` is level with the remote — the push landed. If it lists commits, the `## after_goal` section did not run (e.g. a truncated response with no canonical capture and an unreachable status endpoint) — run the `## after_goal` steps from `.stride.md` manually (push, then POST the after_goal result as above) so the goal's work reaches the remote.
+An empty result means local `main` is level with the remote — the push landed. If it lists commits, the `## after_goal` section did not run (e.g. the hooks were not running, or a truncated response with no canonical capture and an unreachable status endpoint) — run the `## after_goal` steps from `.stride.md` manually (push, then POST the after_goal result as above) so the goal's work reaches the remote.
 
 **Back-compat (for older agent runtimes):**
 
-- If `.stride.md` has no `## after_goal` section, the plugin silently no-ops. The server's grace-window worker promotes the goal to Done automatically after the configured wait.
+- If `.stride.md` has no `## after_goal` section, nothing runs. The server's grace-window worker promotes the goal to Done automatically after the configured wait.
 - If the agent doesn't POST the result at all (older plugin versions), the same grace-window worker covers the gap. The goal transitions to Done with a synthetic attempt tagged `source: "after_goal_grace_worker"`.
 - The `## after_goal` hook is general-purpose — Slack notifications, artifact archival, release pipelines, project-level smoke tests are all valid uses. See Step 7's "Canonical Hook Examples".
 
@@ -1283,7 +1296,7 @@ The server is rolling out hard enforcement behind a feature flag `:strict_comple
 
 ### Hook failure mid-workflow
 - Blocking hooks (`after_doing`, `before_review`) must pass before completion
-- Fix the root cause, retry the API call -- hooks fire again automatically
+- Fix the root cause, then retry the API call (`STRIDE_HOOKS_ACTIVE` set: the plugin runs the section again) or run the section again by hand (empty)
 - Invoke the `hook-diagnostician` custom agent for complex failures (if available)
 - Never skip a blocking hook or call complete with a failed hook result
 
@@ -1308,6 +1321,8 @@ The server is rolling out hard enforcement behind a feature flag `:strict_comple
 STEP 0: Prerequisites
   .stride_auth.md exists? --> NO --> Ask user
   .stride.md exists?      --> NO --> Ask user
+  printenv STRIDE_HOOKS_ACTIVE --> value: the plugin runs the hooks
+                               --> nothing: run every section by hand, send the real results
   |
   v
 STEP 1: Task Discovery
@@ -1315,7 +1330,8 @@ STEP 1: Task Discovery
   |
   v
 STEP 2: Claim
-  POST /api/tasks/claim (hooks auto-fire via hooks.json)
+  STRIDE_HOOKS_ACTIVE empty? --> GET the task, run before_doing by hand first
+  POST /api/tasks/claim (variable set: the plugin runs before_doing after it)
   Review the full task in the claim reply
   Needs enrichment? --> YES --> task-enricher (or stride-enriching-tasks), PATCH, re-fetch
   |
@@ -1363,7 +1379,8 @@ STEP 6.6: Harden Findings into Regression Checks (optional, gated)
   |
   v
 STEP 7: Execute Hooks
-  Automatic via hooks.json (fires on API call)
+  STRIDE_HOOKS_ACTIVE set?   --> The plugin runs them around the Step 8 call
+  STRIDE_HOOKS_ACTIVE empty? --> Run after_doing, then before_review, by hand now
   Hook fails? --> Invoke hook-diagnostician, fix, retry
   |
   v
@@ -1373,7 +1390,7 @@ STEP 8: Complete
   v
 STEP 9: Post-Completion
   needs_review=true?  --> STOP, wait for human (continuous mode: review wait)
-  needs_review=false? --> after_review fires automatically, loop to Step 1
+  needs_review=false? --> run ## after_review once by hand, loop to Step 1
                           (continuous mode: empty Ready --> ready wait)
 ```
 
@@ -1396,9 +1413,11 @@ STEP 9: Post-Completion
 
 ```
 OPENCODE WORKFLOW:
-├─ 0. Prerequisites: .stride_auth.md + .stride.md exist
+├─ 0. Prerequisites: .stride_auth.md + .stride.md exist;
+│     printenv STRIDE_HOOKS_ACTIVE: a value = the plugin runs the hooks,
+│     nothing = run every section by hand and send the real results
 ├─ 1. Discovery: GET /api/tasks/next?response_view=slim (summary only, keep the identifier)
-├─ 2. Claim: POST /api/tasks/claim (hooks auto-fire via hooks.json);
+├─ 2. Claim: POST /api/tasks/claim (variable empty: before_doing by hand first);
 │     review the full task in the reply, enrich it there if sparse
 ├─ 3. Explore (check decision matrix):
 │     ├─ Goal/large undecomposed → Invoke task-decomposer (or manual) → Create the children (Branch A) → Claim first child
@@ -1421,9 +1440,10 @@ OPENCODE WORKFLOW:
 │        .exploratory/checks/. Into the suite only if the file loads clean AND the
 │        case is inert or run-green — verify by running the gate once, else revert
 │        and defer. Surface post-review files; never leave a check red in the tree
-├─ 7. Hooks: Automatic via hooks.json (fires on API call)
+├─ 7. Hooks: by the plugin around the Step 8 call if STRIDE_HOOKS_ACTIVE is set,
+│     else after_doing and before_review by hand now
 ├─ 8. Complete: PATCH /api/tasks/:id/complete with ALL fields
-└─ 9. Loop: needs_review=false → Step 1 | needs_review=true → STOP
+└─ 9. Loop: needs_review=false → ## after_review by hand, then Step 1 | needs_review=true → STOP
       Continuous mode (/work-continuously, user's words or STRIDE_CONTINUOUS=1 only): empty Ready →
       stride-wait.sh ready; needs_review=true → stride-wait.sh review; foreground, re-run on
       `no task yet` / `no decision yet`

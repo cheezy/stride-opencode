@@ -21,12 +21,16 @@
 //   sent: packages/core/src/session/execution.ts
 // - the event stream, and how it closes: packages/plugin/src/promise/event.ts
 //   and adapter.ts, `makeStreams`
+// - the event of the shell hook create.before: packages/plugin/src/promise/shell.ts.
+//   Its env already holds OpenCode's own variables, and the command gets that
+//   env alone: packages/core/src/shell.ts
 // - the argument of setup(): packages/plugin/src/promise/plugin.ts, `Context`,
 //   and packages/schema/src/location.ts
 //
 // V2 puts a tool's arguments on `input` of both events. Check this file against
 // the source when the supported V2 version moves.
 import type { Plugin } from "@opencode/plugin";
+import type { ShellCreateBefore } from "@opencode/plugin/promise/shell";
 import type { ToolHooks } from "@opencode/plugin/promise/tool";
 import type { v2Event } from "../v2";
 
@@ -50,6 +54,15 @@ export const v2BeforeInput = (input: unknown, ids: V2Ids = {}) => ({ ...V2_IDS, 
 
 /** The event of execute.before for a shell command. */
 export const v2Before = (command: unknown, ids?: V2Ids) => v2BeforeInput({ command }, ids);
+
+/** The event of create.before for a command whose environment is `env` so far. */
+export const v2ShellCreate = (command: string, env: ShellCreateBefore["env"] = {}): ShellCreateBefore => ({
+  command,
+  cwd: "/",
+  timeout: 120_000,
+  shell: "/bin/sh",
+  env,
+});
 
 /** The event of execute.after for a call that completed with `result`. */
 export const v2Completed = (input: unknown, result: V2Result, ids: V2Ids = {}) =>
@@ -144,6 +157,8 @@ export interface V2Host {
   ctx: Plugin.Context;
   before(event: V2Before): Promise<V2Before>;
   after(event: V2After): Promise<V2After>;
+  /** What V2 does before it starts a shell command. The hook gets the event itself, not a copy. */
+  create(event: ShellCreateBefore): Promise<ShellCreateBefore>;
   /** Sends a session event to every subscriber, and lets it be handled. */
   emit(event: V2Event): Promise<void>;
   /** Ends every subscription with an error. */
@@ -225,15 +240,15 @@ export function v2Host(directory: string, project: string = directory, more: obj
   const hooks = new Map<string, (event: unknown) => Promise<void> | void>();
   const { subscribe, ...stream } = eventStream();
   const prompts: unknown[] = [];
+  const hook = async (name: string, callback: (event: unknown) => Promise<void> | void) => {
+    hooks.set(name, callback);
+    return { dispose: async () => {} };
+  };
   const ctx = {
     location: { directory, project: { id: "global", directory: project, canonical: project } },
     options: {},
-    tool: {
-      hook: async (name: string, callback: (event: unknown) => Promise<void> | void) => {
-        hooks.set(name, callback);
-        return { dispose: async () => {} };
-      },
-    },
+    tool: { hook },
+    shell: { hook },
     event: { subscribe },
     session: { synthetic: async (input: unknown) => void prompts.push(input) },
     ...more,
@@ -249,5 +264,9 @@ export function v2Host(directory: string, project: string = directory, more: obj
     prompts,
     before: (event) => trigger("execute.before", event, ["tool", "input"]),
     after: (event) => trigger("execute.after", event, event.status === "completed" ? ["result"] : ["error"]),
+    create: async (event) => {
+      await hooks.get("create.before")?.(event);
+      return event;
+    },
   };
 }

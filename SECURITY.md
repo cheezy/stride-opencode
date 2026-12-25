@@ -46,6 +46,14 @@ While a task is claimed, the plugin posts step events (W3334, a port of stride W
 - **What reaches the model:** nothing beyond the heartbeat's stop message after a `409` (none for a `before_review` outcome). The step events never throw and never print.
 - **Opt-out:** the heartbeat's opt-outs turn them off too.
 
+## The hooks signal
+
+While its hooks are registered, the plugin sets `STRIDE_HOOKS_ACTIVE` in the environment of every shell command OpenCode starts. The skills read it before a claim, to know who runs the `.stride.md` sections. The code is [`src/hooks-active.ts`](src/hooks-active.ts); [`src/v1.ts`](src/v1.ts) and [`src/v2.ts`](src/v2.ts) set it.
+
+- **What it holds:** the plugin's version, or `unknown`. Never a token, a task or a path. The plugin does not send it anywhere.
+- **What it guards against:** a silent failure, where a plugin that did not load runs no hook and the agent reports that they passed. It is not a guard against a person: anyone can set the variable by hand and fool the check. An OpenCode started from a shell that already has it inherits it too, and then a plugin that fails to load goes unnoticed.
+- **When it is empty,** the skills tell the agent to run the commands of the project's `.stride.md` itself, the same ones the plugin would run, and to send their real output to the Stride server as the hook result. The plugin's placeholder never carried that output, so the skills tell the agent to write `[REDACTED]` in place of a token or a password.
+
 ## Other network calls
 
 The claim's attachment download, the changed-files upload, the opt-in advisory loop continuation and the plugin update check are also made in-process with `fetch`; the README describes each. The update check goes to the GitHub releases API with no credentials and no project data. The continuous-mode wait script (`skills/stride-workflow/stride-wait.sh`) calls the same API URL with curl and passes the token on curl's stdin.

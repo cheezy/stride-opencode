@@ -11,6 +11,7 @@
 import type { Plugin } from "@opencode/plugin";
 import type { ToolHooks } from "@opencode/plugin/promise/tool";
 import { createCore, type Core } from "./core";
+import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
 import type { HostCall, HostDispatch, HostEvent, HostOptions, HostResult } from "./host-call";
 import { safeCallId } from "./step-events";
 
@@ -166,6 +167,7 @@ export async function setup(ctx: Plugin.Context): Promise<() => void> {
   // version control V2 makes the two the same.
   const projectDir = ctx.location.project.directory;
   const core = createCore({ projectDir, hookTimeoutsMs, killGraceMs, versionCheck, heartbeat });
+  const active = hooksActiveValue(versionCheck?.readPackageJson);
 
   // V2 sends every folder's session events to every instance, and an execution
   // event does not say its folder (packages/core/src/bus.ts and plugin.ts at
@@ -203,6 +205,14 @@ export async function setup(ctx: Plugin.Context): Promise<() => void> {
     } catch {
       process.stderr.write("stride: the work after a tool call stopped on an unexpected error\n");
     }
+  });
+
+  // Last, so the variable is never there while a tool hook is missing. If this
+  // fails, setup() must fail with it: V2 then removes the tool hooks too
+  // (packages/core/src/plugin.ts at v2.6.7). Left in place, they would run every
+  // section a second time, beside the agent the skills tell to run them by hand.
+  await ctx.shell.hook("create.before", (event) => {
+    event.env[HOOKS_ACTIVE_ENV] = active;
   });
 
   const unload = new AbortController();

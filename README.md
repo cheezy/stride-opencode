@@ -312,6 +312,12 @@ The plugin subscribes to OpenCode's `tool.execute.before` and `tool.execute.afte
 
 Non-Stride commands pass through without any intervention.
 
+### Checking that the hooks are running
+
+An installed plugin can still fail to load, and then no hook runs. While its hooks are registered, the plugin sets `STRIDE_HOOKS_ACTIVE` to its version (or to `unknown`) in every shell command OpenCode starts. The skills run `printenv STRIDE_HOOKS_ACTIVE` before the first claim. When it prints nothing, the agent runs each `.stride.md` section itself and reports the real result.
+
+**Update the plugin and the skills together.** A plugin older than the skills never sets the variable, so the agent would run every section a second time.
+
 ### Hook routing
 
 | API Call | Event | Hook Executed |
@@ -475,9 +481,9 @@ Unlike shell-script hooks used on other platforms, the OpenCode plugin approach 
 - **Structured errors** — returns typed error objects instead of parsing stderr text
 - **Environment caching** — automatically extracts task metadata from claim responses and makes it available as environment variables (`$TASK_ID`, `$TASK_IDENTIFIER`, `$TASK_TITLE`, etc.) in subsequent hooks
 
-### Manual hook execution (without the plugin)
+### Manual hook execution (when the hooks are not running)
 
-If you skipped Step 1 of the install, the agent can still execute hooks manually by reading `.stride.md` and running each command line by line. Hooks are pre-authorized by the user who authored them — no confirmation prompts needed.
+If you skipped Step 1 of the install, or the plugin did not load, `STRIDE_HOOKS_ACTIVE` is empty and the agent executes the hooks by hand: it reads `.stride.md`, runs each command line by line, and sends the real exit code, output and duration. Hooks are pre-authorized by the user who authored them — no confirmation prompts needed.
 
 ## API Authorization
 
@@ -508,6 +514,7 @@ When skills reference tool names from other platforms, use OpenCode equivalents:
 
 ### Hooks not firing
 
+- Ask the agent to run `printenv STRIDE_HOOKS_ACTIVE`. If it prints nothing, the plugin did not load: see "Plugin not loading" above
 - Confirm the plugin (Step 1) is installed, not just the skills (Step 2). The skills alone don't execute hooks — they instruct the agent to do so.
 - Confirm `.stride.md` exists in the project root
 - Check that each hook section has a ```` ```bash ```` code block (not just prose)
