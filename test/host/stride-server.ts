@@ -25,6 +25,8 @@ export interface StrideServer {
   /** The claim, the completion and the sections that ran, in order: "claim", "before_doing 4242 W9001", ... */
   flow: string[];
   uploads: Upload[];
+  /** The waiting signals, in order: "started permission", "finished", ... */
+  waits: string[];
   /** Requests this server has no answer for: "GET /api/tasks/1". */
   unknown: string[];
   stop(): Promise<void>;
@@ -46,6 +48,7 @@ function uploadedFiles(body: string): UploadedFile[] {
 export function startStrideServer(): StrideServer {
   const flow: string[] = [];
   const uploads: Upload[] = [];
+  const waits: string[] = [];
   const unknown: string[] = [];
   const base = `/api/tasks/${TASK.id}`;
 
@@ -78,6 +81,10 @@ export function startStrideServer(): StrideServer {
         case `GET ${base}/after_goal_status`:
           return Response.json({ after_goal_armed: false });
         case `POST ${base}/activity`:
+          for (const { step, state, kind } of JSON.parse(body).events ?? []) {
+            if (step === "user_wait") waits.push(kind ? `${state} ${kind}` : state);
+          }
+          return Response.json({ accepted: 1, directive: null });
         case "POST /api/agent_sessions/signal":
           return Response.json({ accepted: 1, directive: null });
         default:
@@ -87,5 +94,5 @@ export function startStrideServer(): StrideServer {
     },
   });
 
-  return { url: `http://127.0.0.1:${server.port}`, flow, uploads, unknown, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, flow, uploads, waits, unknown, stop: () => server.stop(true) };
 }

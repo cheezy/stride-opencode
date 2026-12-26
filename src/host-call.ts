@@ -62,7 +62,7 @@ export interface FailedDispatch {
 
 /** The two session events the hook logic listens to: a subagent's session began, and any session went idle. */
 export type SessionEvent =
-  | { readonly kind: "child-session"; readonly sessionId: string }
+  | { readonly kind: "child-session"; readonly sessionId: string; readonly parentId: string }
   | {
       readonly kind: "session-idle";
       readonly sessionId: string;
@@ -70,7 +70,36 @@ export type SessionEvent =
       readonly prompt: ((text: string) => Promise<unknown>) | null;
     };
 
-export type HostEvent = SessionEvent | FailedDispatch;
+/** What a prompt asks for: leave to do something, or an answer. */
+export type PromptKind = "permission" | "question";
+
+/**
+ * (W3388) A prompt to the user, by the id of its request. The ids stay in
+ * memory: they are never sent, nor part of a file name.
+ */
+export type PromptEvent =
+  | {
+      readonly kind: "prompt-opened";
+      readonly sessionId: string;
+      readonly requestId: string;
+      readonly prompt: PromptKind;
+    }
+  /** The user answered it, refused it or closed it. */
+  | { readonly kind: "prompt-closed"; readonly requestId: string }
+  /** The host will send no more events, so the end of an open prompt would not be seen. */
+  | { readonly kind: "events-ended" };
+
+const isId = (id: unknown): id is string => typeof id === "string" && id !== "";
+
+/** A prompt that opened, or null when an id is missing. */
+export const promptOpened = (sessionId: unknown, requestId: unknown, prompt: PromptKind): PromptEvent | null =>
+  isId(sessionId) && isId(requestId) ? { kind: "prompt-opened", sessionId, requestId, prompt } : null;
+
+/** A prompt that is over, or null when its id is missing. */
+export const promptClosed = (requestId: unknown): PromptEvent | null =>
+  isId(requestId) ? { kind: "prompt-closed", requestId } : null;
+
+export type HostEvent = SessionEvent | FailedDispatch | PromptEvent;
 
 /** One plugin instance. Everything but `projectDir` is there for the tests. */
 export interface HostOptions {
@@ -91,5 +120,7 @@ export interface HostOptions {
     timeoutMs?: number;
     env?: Record<string, string | undefined>;
     pluginVersion?: string | null;
+    /** (W3388) How long a prompt must be open before it is reported. */
+    waitDelayMs?: number;
   };
 }

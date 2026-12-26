@@ -12,7 +12,15 @@ import type { Plugin } from "@opencode/plugin";
 import type { ToolHooks } from "@opencode/plugin/promise/tool";
 import { createCore, type Core } from "./core";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
-import type { HostCall, HostDispatch, HostEvent, HostOptions, HostResult } from "./host-call";
+import {
+  promptClosed,
+  promptOpened,
+  type HostCall,
+  type HostDispatch,
+  type HostEvent,
+  type HostOptions,
+  type HostResult,
+} from "./host-call";
 import { safeCallId } from "./step-events";
 
 type BeforeEvent = ToolHooks["execute.before"];
@@ -98,32 +106,54 @@ function withText(content: Content, added: string): Content {
 }
 
 /**
- * The session events the plugin subscribes to. V2 sends one of the last three
- * each time a session goes idle (packages/core/src/session/execution.ts at
- * v2.6.7). It has a `session.idle` type too, but never sends it.
+ * The events the plugin subscribes to. V2 sends one of the three
+ * `session.execution` ones each time a session goes idle
+ * (packages/core/src/session/execution.ts at v2.6.7). It has a `session.idle`
+ * type too, but never sends it. The question tool asks with a form, so its
+ * events are the form's (packages/core/src/tool/plugin/question.ts). When a
+ * session is deleted, V2 itself answers its open prompts (the subscriptions to
+ * SessionEvent.Deleted in packages/core/src/permission.ts and form.ts).
  */
-const SESSION_EVENTS = [
+const EVENTS = [
   "session.created",
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
+  "permission.asked",
+  "permission.replied",
+  "form.created",
+  "form.replied",
+  "form.cancelled",
 ] as const;
 
 type V2Event = ReturnType<typeof subscribe> extends AsyncIterable<infer Event> ? Event : never;
 type Prompt = Extract<HostEvent, { kind: "session-idle" }>["prompt"];
 
 const subscribe = (ctx: Plugin.Context, signal: AbortSignal) =>
-  ctx.event.subscribe({ types: [...SESSION_EVENTS], signal });
+  ctx.event.subscribe({ types: [...EVENTS], signal });
 
 /**
  * One of the events the core listens to, or null. `prompt` is passed on only
  * after a success: whoever stopped a session does not want it started again.
+ *
+ * (W3388) Of a prompt only its ids are read, never what is asked or answered. A
+ * throw here would end the whole stream, so an event without its fields is null.
  */
 export function v2Event(event: V2Event, prompt: Prompt): HostEvent | null {
-  const { sessionID: sessionId } = event.data;
+  if (!event.data) return null;
+  const sessionId = "sessionID" in event.data ? event.data.sessionID : "";
   switch (event.type) {
+    case "permission.asked":
+      return promptOpened(sessionId, event.data.id, "permission");
+    case "permission.replied":
+      return promptClosed(event.data.requestID);
+    case "form.created":
+      return promptOpened(event.data.form?.sessionID, event.data.form?.id, "question");
+    case "form.replied":
+    case "form.cancelled":
+      return promptClosed(event.data.id);
     case "session.created":
-      return event.data.parentID ? { kind: "child-session", sessionId } : null;
+      return event.data.parentID ? { kind: "child-session", sessionId, parentId: event.data.parentID } : null;
     case "session.execution.interrupted":
       // The server resumes such a session when it starts again, or something
       // else has taken its work over, so it is not done.
@@ -137,14 +167,15 @@ export function v2Event(event: V2Event, prompt: Prompt): HostEvent | null {
 }
 
 /**
- * Passes V2's session events to the core until `signal` aborts. A stream that
- * breaks is dropped without a word: the steps of subagents then have no end,
- * and the tool hooks go on. Never rejects.
+ * Passes V2's events to the core until `signal` aborts. A stream that breaks is
+ * dropped without a word: the steps of subagents then have no end, an open wait
+ * is over, and the tool hooks go on. Never rejects.
  */
 async function follow(ctx: Plugin.Context, core: Core, promptFor: (sessionId: string) => Prompt, signal: AbortSignal) {
   try {
     for await (const event of subscribe(ctx, signal)) {
-      const known = v2Event(event, promptFor(event.data.sessionID));
+      const succeeded = event.type === "session.execution.succeeded" && event.data;
+      const known = v2Event(event, succeeded ? promptFor(succeeded.sessionID) : null);
       // Not awaited: the advisory's own request can take seconds, and a
       // subagent's end must not wait for it. It never rejects.
       if (known) void core.event(known);
@@ -152,6 +183,7 @@ async function follow(ctx: Plugin.Context, core: Core, promptFor: (sessionId: st
   } catch {
     // dropped
   }
+  void core.event({ kind: "events-ended" });
 }
 
 /** The sessions whose tool calls this instance keeps in mind, for the advisory. */

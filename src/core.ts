@@ -40,6 +40,7 @@ import {
   recordClaim,
   recordCompletion,
 } from "./task-record";
+import { createWaiting, type Waiting } from "./waiting";
 
 export interface Core {
   /** Before a tool call. The returned text refuses the call; null lets it run. */
@@ -190,6 +191,7 @@ async function recordReply(
   call: FinishedHostCall,
   hookName: HookName,
   resetAdvisory: () => void,
+  waiting: Waiting,
 ): Promise<ReplyRecord> {
   // (D517) A claim command can print other text around the reply. The
   // claim id, the hook env and the task file come only from the one reply
@@ -224,6 +226,8 @@ async function recordReply(
     const { env, claimed } = call.result
       ? await recordClaim(ctx, claim, responseText, call.result)
       : { env: {}, claimed: null };
+    // (W3388) From here on a prompt of this session, or of a subagent of it, is a wait.
+    if (call.result) waiting.claimed(call.sessionId);
     return { responseText, hookEnv: env, claimed, claimRefused: false, reviewHeldTid: "" };
   }
 
@@ -246,8 +250,9 @@ async function runAfterCall(
   call: FinishedHostCall,
   hookName: HookName,
   resetAdvisory: () => void,
+  waiting: Waiting,
 ): Promise<void> {
-  const reply = await recordReply(ctx, call, hookName, resetAdvisory);
+  const reply = await recordReply(ctx, call, hookName, resetAdvisory, waiting);
 
   const strideMd = await readStrideMd(ctx);
   const commands = strideMd ? parseStrideMd(strideMd, hookName) : [];
@@ -326,6 +331,7 @@ export function createCore(options: HostOptions): Core {
   const ctx = createContext(options);
   const sessions = createSessionWatch(ctx.projectDir);
   const subagents = createSubagentSteps();
+  const waiting = createWaiting(ctx.heartbeatDeps, options.heartbeat?.waitDelayMs);
   const deliverVersionNotice = startVersionNotice(options.versionCheck);
 
   return {
@@ -362,20 +368,25 @@ export function createCore(options: HostOptions): Core {
       if (dispatch) {
         // The host names the child here too, in case its creation event was missed.
         const sessionId = dispatch.childSessionId;
-        if (sessionId) await sessions.handle({ kind: "child-session", sessionId });
+        if (sessionId) {
+          const child = { kind: "child-session", sessionId, parentId: call.sessionId } as const;
+          waiting.handle(child);
+          await sessions.handle(child);
+        }
         inBackground(() => subagents.returned(ctx.heartbeatDeps(), dispatch));
       } else fireAgentStep(ctx, agentStepPost, call);
 
       const hookName = detectHook("after", call.command);
-      if (hookName) await runAfterCall(ctx, call, hookName, sessions.resetAdvisory);
+      if (hookName) await runAfterCall(ctx, call, hookName, sessions.resetAdvisory, waiting);
     },
 
     async event(event) {
       if (event.kind === "failed-dispatch") return subagents.failed(event.key);
+      waiting.handle(event);
       if (event.kind === "session-idle") {
         inBackground(() => subagents.ended(ctx.heartbeatDeps(), event.sessionId));
       }
-      return sessions.handle(event);
+      if (event.kind === "session-idle" || event.kind === "child-session") return sessions.handle(event);
     },
   };
 }

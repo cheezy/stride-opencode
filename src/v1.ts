@@ -10,7 +10,15 @@
 import type { Plugin } from "@opencode-ai/plugin";
 import { createCore } from "./core";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
-import type { FinishedHostCall, HostCall, HostEvent, HostOptions, HostResult } from "./host-call";
+import {
+  promptClosed,
+  promptOpened,
+  type FinishedHostCall,
+  type HostCall,
+  type HostEvent,
+  type HostOptions,
+  type HostResult,
+} from "./host-call";
 import { safeCallId } from "./step-events";
 import { callsStrideApi } from "./stride-command";
 import { replyHasAfterGoal } from "./stride-reply";
@@ -187,7 +195,26 @@ interface V1Client {
   session?: { promptAsync?: (request: unknown) => Promise<unknown> };
 }
 
-/** One of the two events the core listens to, or null for any other. */
+/**
+ * (W3388) A prompt that opened or is over, or null. Of its properties only the
+ * ids are read, never what is asked or answered.
+ */
+function v1Prompt(type: string | undefined, p: Record<string, unknown> | null | undefined): HostEvent | null {
+  switch (type) {
+    case "permission.asked":
+      return promptOpened(p?.sessionID, p?.id, "permission");
+    case "question.asked":
+      return promptOpened(p?.sessionID, p?.id, "question");
+    case "permission.replied":
+    case "question.replied":
+    case "question.rejected":
+      return promptClosed(p?.requestID);
+    default:
+      return null;
+  }
+}
+
+/** One of the events the core listens to, or null for any other. */
 export function v1Event(
   event: { type?: string; properties?: Record<string, unknown> } | undefined,
   client: V1Client | undefined,
@@ -196,11 +223,14 @@ export function v1Event(
   if (event?.type === "session.created") {
     const info = event.properties?.info as { id?: unknown; parentID?: unknown } | null | undefined;
     if (typeof info?.id !== "string" || typeof info.parentID !== "string" || !info.parentID) return null;
-    return { kind: "child-session", sessionId: info.id };
+    return { kind: "child-session", sessionId: info.id, parentId: info.parentID };
   }
-  if (event?.type !== "session.idle") return null;
+  if (event?.type !== "session.idle" && event?.type !== "session.deleted") return v1Prompt(event?.type, event?.properties);
   const id = event.properties?.sessionID;
   const sessionId = typeof id === "string" ? id : "";
+  // V1 drops the prompts of a deleted session without a word, and there is no
+  // turn to start in it (packages/opencode/src/session/session.ts at v1.19.6).
+  if (event.type === "session.deleted") return { kind: "session-idle", sessionId, prompt: null };
   const session = client?.session;
   return {
     kind: "session-idle",

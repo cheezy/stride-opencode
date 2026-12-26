@@ -417,7 +417,7 @@ describe("the core", () => {
   it("core event: a child session's calls never store its key, and its parent's do", async () => {
     const dir = project({});
     const core = coreFor(dir);
-    await core.event({ kind: "child-session", sessionId: "child" });
+    await core.event({ kind: "child-session", sessionId: "child", parentId: "parent" });
     await core.before(call("", { sessionId: "child" }));
     await core.before(call("", { sessionId: "" }));
     expect(existsSync(join(dir, ".stride/.session-key"))).toBe(false);
@@ -556,9 +556,9 @@ describe("the V1 adapter", () => {
     expect(JSON.parse(String(thrown))).toMatchObject({ hook: "after_doing", exit_code: 3 });
   });
 
-  it("V1 adapter: only a child session and an idle one become events", async () => {
+  it("V1 adapter: of the session events, only a child session, an idle one and a deleted one become events", async () => {
     const created = (info: unknown) => v1Event({ type: "session.created", properties: { info } }, undefined, "/p");
-    expect(created({ id: "c", parentID: "p" })).toEqual({ kind: "child-session", sessionId: "c" });
+    expect(created({ id: "c", parentID: "p" })).toEqual({ kind: "child-session", sessionId: "c", parentId: "p" });
     for (const info of [undefined, null, {}, { id: "c" }, { id: "c", parentID: "" }, { id: 7, parentID: "p" }]) {
       expect(created(info)).toBeNull();
     }
@@ -569,6 +569,11 @@ describe("the V1 adapter", () => {
     }
     const sent: unknown[] = [];
     const client = { session: { promptAsync: async (request: unknown) => sent.push(request) } };
+    expect(v1Event({ type: "session.deleted", properties: { sessionID: "s", info: {} } }, client, "/p")).toEqual({
+      kind: "session-idle",
+      sessionId: "s",
+      prompt: null,
+    });
     const idle = v1Event({ type: "session.idle", properties: { sessionID: "s" } }, client, "/p");
     if (idle?.kind === "session-idle") await idle.prompt?.("go");
     expect(sent).toEqual([

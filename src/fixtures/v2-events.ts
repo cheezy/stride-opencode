@@ -19,6 +19,9 @@
 //   and packages/core/src/permission.ts
 // - the session events: packages/schema/src/session-event.ts, and when they are
 //   sent: packages/core/src/session/execution.ts
+// - the events of a permission prompt and of a form, which is how the question
+//   tool asks: packages/schema/src/permission.ts and form.ts, and when they are
+//   sent: packages/core/src/permission.ts, form.ts and tool/plugin/question.ts
 // - the event stream, and how it closes: packages/plugin/src/promise/event.ts
 //   and adapter.ts, `makeStreams`
 // - the event of the shell hook create.before: packages/plugin/src/promise/shell.ts.
@@ -105,7 +108,7 @@ export const v2SubagentFailed = (input: unknown, message: string, ids: V2Ids = {
 
 type V2Event = Parameters<typeof v2Event>[0];
 let eventCount = 0;
-const sessionEvent = (type: string, data: { sessionID: string; [key: string]: unknown }, envelope: object = {}) => {
+const sessionEvent = (type: string, data: Record<string, unknown>, envelope: object = {}) => {
   const id = `evt_${++eventCount}`;
   const durable = { aggregateID: data.sessionID, seq: eventCount, version: 1 };
   return { id, created: 1_800_000_000_000, type, durable, ...envelope, data } as unknown as V2Event;
@@ -125,6 +128,37 @@ export const v2Ended = (sessionID: string, how: "succeeded" | "failed" | "interr
     ...(how === "failed" && { error: { message: "secret error" } }),
     ...(how === "interrupted" && { reason }),
   });
+
+/** Text that a prompt carries and the plugin must never pass on. */
+export const V2_PRIVATE = "private words of a V2 prompt";
+/** These events are sent once and not kept, so they have no `durable`. */
+const promptEvent = (type: string, data: Record<string, unknown>) => sessionEvent(type, data, { durable: undefined });
+
+/** A permission prompt that opened, or a question, which V2 asks with a form. */
+export const v2Asked = (kind: "permission" | "question", id: unknown, sessionID: unknown) =>
+  kind === "permission"
+    ? promptEvent("permission.asked", {
+        ...{ id, sessionID, action: "shell", resources: [V2_PRIVATE], save: [V2_PRIVATE] },
+        ...{ metadata: { command: V2_PRIVATE }, source: { type: "tool", messageID: V2_IDS.messageID, callID: V2_IDS.id } },
+      })
+    : promptEvent("form.created", {
+        form: {
+          ...{ id, sessionID, title: V2_PRIVATE, metadata: { kind: "question" } },
+          fields: [{ type: "string", key: "q0", label: V2_PRIVATE }],
+        },
+      });
+
+/** A prompt the user answered. */
+export const v2Answered = (kind: "permission" | "question", id: unknown, sessionID: unknown) =>
+  kind === "permission"
+    ? promptEvent("permission.replied", { sessionID, requestID: id, reply: "once" })
+    : promptEvent("form.replied", { id, sessionID, answer: { q0: V2_PRIVATE } });
+
+/** A prompt the user refused or closed. */
+export const v2Refused = (kind: "permission" | "question", id: unknown, sessionID: unknown) =>
+  kind === "permission"
+    ? promptEvent("permission.replied", { sessionID, requestID: id, reply: "reject" })
+    : promptEvent("form.cancelled", { id, sessionID });
 
 interface ShellRun {
   /** The exit code, or null for a command that SIGTERM ended. */

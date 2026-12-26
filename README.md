@@ -541,6 +541,18 @@ What this runtime cannot promise:
 - **No call id.** On V1, a dispatch with no usable `callID` uses the key `_`: no sent marker, and the last start stamp wins.
 - A completion command whose `## after_doing` passes but whose request then never runs still sends `complete started`.
 
+### The waiting signal
+
+While you hold a claim, the plugin tells Stride when the agent stops to ask you something and when it goes on, so its card on `/agents` shows **Waiting for you** (W3388, a port of stride's W3378; section 27 of the contract). The code is `src/waiting.ts`.
+
+- **When it starts.** OpenCode reports a prompt with an id when it opens and when it is over, and the plugin pairs the two by that id. A permission prompt is a wait of the kind `permission`, and a question one of the kind `question`; on OpenCode V2, which asks with a form, that is every form. A prompt must be open for one second first, so one that is answered at once is not shown.
+- **When it ends.** When you answer the prompt, refuse it or close it, when the session that asked goes idle, for example because you stopped the turn, or is deleted, and when OpenCode V2 drops the plugin's event stream. With several prompts open it ends once, when the last is over. A tool call never ends it, since another call of the same agent can finish while a prompt is open.
+- **What is sent.** `POST /api/tasks/<id>/activity` with the heartbeat's headers, token handling and hosts, and one of these events in the step events' body: `{"step":"user_wait","state":"started","kind":"permission"}`, the same with `"kind":"question"`, or `{"step":"user_wait","state":"finished"}`. Never the question, the answer, the command, the tool's name or an id of the prompt or the session.
+- **Whose prompts.** Those of the session that claimed the task and of its subagents. A prompt of another session is not reported, also when it works in the same folder. The plugin keeps this in memory only, so after a restart of OpenCode in the middle of a task no wait is reported until the next claim.
+- **Never in the way.** The post runs in the background with a 2-second limit, and nothing waits for it. The plugin never answers a prompt. A start that got no answer is not sent again; a lost end is sent again at the next event that ends a prompt.
+- **An older server.** One that does not know the signal answers `404` or `422`. The plugin then sends no more waiting signals for that claim, and the heartbeats go on. A `409` stops both, as it does for the heartbeat.
+- **Turning it off.** The heartbeat's opt-outs turn it off too: `STRIDE_LIVE_REPORTING` set to `0`, `false`, `off` or `no`, or a `live_reporting: off` line in `.stride.md` outside a code fence.
+
 ### `.stride.md` parser rules
 
 - Only the first ```` ```bash ```` block per section is executed

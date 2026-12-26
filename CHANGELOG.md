@@ -24,6 +24,16 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [Unreleased]
+
+### Added — the waiting signal (W3388, a port of stride W3378)
+
+- While a task is claimed, the plugin tells Stride when the agent stops to ask you something and when it goes on, so its card on `/agents` shows **Waiting for you**. It works on OpenCode V1 and V2, for permission prompts and for questions, and for the session that claimed the task and its subagents. The new `src/waiting.ts` holds the rules.
+- **What is sent.** `POST /api/tasks/:id/activity` with `{"step":"user_wait","state":"started","kind":"permission"}` (or `"question"`), and `{"step":"user_wait","state":"finished"}` once the last open prompt is over. Never the question, the answer, a command, a tool's name or an id. SECURITY.md lists what is read.
+- It never delays a prompt or a tool call. A server that does not know the signal answers `404` or `422`; the plugin then sends no more of them for that claim, and the heartbeats go on.
+- `STRIDE_LIVE_REPORTING=0` and `live_reporting: off` turn it off.
+- `bun run test:host` now also opens a permission prompt and a question in both pinned releases, 1.19.6 and 2.6.7, and checks that each sends one start and one end.
+
 ## [1.53.0] - 2026-12-25
 
 **In earlier releases the `.stride.md` hooks did not run on every OpenCode version, and nothing said so.** `bun run test:host`'s script was run against every tagged release before this one:

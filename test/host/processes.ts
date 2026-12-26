@@ -153,6 +153,12 @@ export interface LaunchOptions {
   limitMs: number;
   signal: AbortSignal;
   tracker: ProcessTracker;
+  /**
+   * For a program that does not end by itself: what to do with it. When this is
+   * done the program is stopped, and that counts as an exit with 0. The signal
+   * is aborted as soon as the program is over for any other reason.
+   */
+  drive?: (signal: AbortSignal) => Promise<void>;
 }
 
 export interface Ended {
@@ -179,6 +185,7 @@ export async function launch([program, ...args]: string[], options: LaunchOption
   let limit: Timer | undefined;
   let watch: Timer | undefined;
   let onAbort: (() => void) | undefined;
+  const over = new AbortController();
   try {
     return await new Promise<Ended>((resolve, reject) => {
       child.once("error", reject);
@@ -193,8 +200,10 @@ export async function launch([program, ...args]: string[], options: LaunchOption
       }, 250);
       onAbort = () => reject(signal.reason);
       signal.addEventListener("abort", onAbort, { once: true });
+      options.drive?.(over.signal).then(() => resolve({ code: 0, timedOut: false }), reject);
     });
   } finally {
+    over.abort();
     clearTimeout(limit);
     clearInterval(watch);
     if (onAbort) signal.removeEventListener("abort", onAbort);

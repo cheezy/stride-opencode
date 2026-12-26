@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startModelServer } from "./model-server";
 import { launch, ProcessTracker } from "./processes";
-import { allPassed, CHECKS, checkRuns, loadErrors, main, PASSING_FLOW, REFUSED_FLOW, type HostRun, type Options } from "./run";
+import { allPassed, CHECKS, checkRuns, loadErrors, main, PASSING_FLOW, REFUSED_FLOW, WAITS, type HostRun, type Options } from "./run";
 import { childEnv, GATE_TEXT, hostConfig, makeFolders, pinnedRelease, RELEASES, startOutsideRecorder, type Host, type Release } from "./setup";
 import { startStrideServer, TOKEN } from "./stride-server";
 
@@ -205,7 +205,7 @@ describe("OpenCode never finishes", () => {
     const { passed, output } = await run({ releaseFor: stubs(body), limits: { script: 1500, grace: 200 } });
     expect(passed).toBe(false);
     expect(output).toContain("OpenCode did not finish within its time limit and was stopped");
-    expect(pids()).toHaveLength(8);
+    expect(pids()).toHaveLength(12);
     expect(pids().filter(alive)).toEqual([]);
     expect(readdirSync(work)).toEqual([]);
   });
@@ -213,13 +213,13 @@ describe("OpenCode never finishes", () => {
   test("host runner: a process that ignores TERM is killed", async () => {
     const body = `${leaveBehind("trap '' TERM; while :; do sleep 1; done")}\nsleep 300`;
     await run({ releaseFor: stubs(body), limits: { script: 1500, grace: 200 } });
-    expect(pids()).toHaveLength(4);
+    expect(pids()).toHaveLength(6);
     expect(pids().filter(alive)).toEqual([]);
   });
 
   test("host runner: a process left behind by an OpenCode that ended is stopped", async () => {
     await run({ releaseFor: stubs(`${leaveBehind()}\nsleep 0.6`) });
-    expect(pids()).toHaveLength(4);
+    expect(pids()).toHaveLength(6);
     expect(pids().filter(alive)).toEqual([]);
   });
 
@@ -249,7 +249,7 @@ describe("OpenCode never finishes", () => {
     // No look falls between its start and its parent's end, and nothing in its command names the run.
     const orphan = `(sleep 300 & echo $! >> ${pidFile()})`;
     await run({ releaseFor: stubs(more.includes("ORPHAN") ? more.replace("ORPHAN", orphan) : `${orphan}\n${more}`) });
-    expect(pids()).toHaveLength(4);
+    expect(pids()).toHaveLength(6);
     expect(pids().filter(alive)).toEqual([]);
   });
 
@@ -304,6 +304,26 @@ describe("clean-up after a failure", () => {
     expect(await ended).toBe(code);
     expect(pids().filter(alive)).toEqual([]);
     expect(readdirSync(work)).toEqual([]);
+  });
+
+  test("host runner: a program that does not end by itself is stopped when its driver is done or fails", async () => {
+    const options = { cwd: work, env: {}, logFile: join(work, "log"), limitMs: 5000, signal: new AbortController().signal };
+    const started = (drive: (signal: AbortSignal) => Promise<void>) =>
+      launch(["/bin/sh", "-c", `echo $$ >> ${pidFile()}; exec sleep 300`], { ...options, tracker: new ProcessTracker(work, 200), drive });
+    const running = async () => {
+      while (pids().length === 0) await Bun.sleep(20);
+    };
+    expect(await started(running)).toEqual({ code: 0, timedOut: false });
+    await expect(started(() => running().then(() => Promise.reject(new Error("no answer"))))).rejects.toThrow("no answer");
+    expect(pids().filter(alive)).toEqual([]);
+  });
+
+  test("host runner: a driver is told when its program is over", async () => {
+    const options = { cwd: work, env: {}, logFile: join(work, "log"), limitMs: 5000, signal: new AbortController().signal };
+    let told: AbortSignal | undefined;
+    const drive = (signal: AbortSignal) => ((told = signal), new Promise<void>(() => {}));
+    expect(await launch(["/bin/sh", "-c", "exit 3"], { ...options, tracker: new ProcessTracker(work, 200), drive })).toEqual({ code: 3, timedOut: false });
+    expect(told?.aborted).toBe(true);
   });
 
   test("host runner: a stopped run starts nothing more", async () => {
@@ -374,6 +394,7 @@ describe("the checks", () => {
         late: false,
       },
     ],
+    waits: [],
     results: ["1.2.3\n", "{}", "(no output)", "{}"],
     finished: true,
     offered: ["bash"],
@@ -382,10 +403,12 @@ describe("the checks", () => {
     log: "msg=ready",
   };
   const refused: HostRun = { ...passing, flow: REFUSED_FLOW, results: ["1.2.3\n", "{}", "(no output)", `Error: ${GATE_TEXT}`] };
+  const asking: HostRun = { ...passing, flow: PASSING_FLOW.slice(0, 2), uploads: [], waits: WAITS };
+  const runs = { passing, refused, asking };
   const starts = (["V1", "V2"] as const).map((host) => ({ name: CHECKS.starts(host), ok: true }));
-  const every = () => [...starts, ...checkRuns("V1", passing, refused, "1.2.3"), ...checkRuns("V2", passing, refused, "1.2.3")];
-  const failed = (pass: Partial<HostRun>, refuse: Partial<HostRun> = {}) =>
-    checkRuns("V2", { ...passing, ...pass }, { ...refused, ...refuse }, "1.2.3")
+  const every = () => [...starts, ...checkRuns("V1", runs, "1.2.3"), ...checkRuns("V2", runs, "1.2.3")];
+  const failed = (pass: Partial<HostRun>, refuse: Partial<HostRun> = {}, ask: Partial<HostRun> = {}) =>
+    checkRuns("V2", { passing: { ...passing, ...pass }, refused: { ...refused, ...refuse }, asking: { ...asking, ...ask } }, "1.2.3")
       .filter((check) => !check.ok)
       .map((check) => check.name);
 
@@ -402,7 +425,7 @@ describe("the checks", () => {
     }
   });
 
-  const { loads, active, lifecycle, refusal, upload, outside } = CHECKS;
+  const { loads, active, lifecycle, refusal, upload, waits, outside } = CHECKS;
   const [first] = passing.uploads;
   test.each<[string, Partial<HostRun>, Partial<HostRun>, ((host: Host) => string)[]]>([
     ["a section that did not run", { flow: PASSING_FLOW.toSpliced(1, 1) }, {}, [lifecycle]],
@@ -431,6 +454,18 @@ describe("the checks", () => {
   ])("host runner: %s fails its check", (_, pass, refuse, names) => {
     expect(failed(pass, refuse)).toEqual(names.map((name) => name("V2")));
   });
+
+  test.each<[string, Partial<HostRun>, ((host: Host) => string)[]]>([
+    ["no waiting signal", { waits: [] }, [waits]],
+    ["a wait without its end", { waits: WAITS.slice(0, 3) }, [waits]],
+    ["a start that was sent twice", { waits: WAITS.toSpliced(1, 0, WAITS[0]) }, [waits]],
+    ["a question reported as a permission prompt", { waits: WAITS.with(2, WAITS[0]) }, [waits]],
+    ["prompts that nobody could answer", { timedOut: true, exitCode: null }, [waits]],
+    ["a script with prompts that stopped early", { finished: false }, [waits]],
+    ["a call to the outside in the run with prompts", { outsideCalls: ["example.com:443"] }, [outside]],
+  ])("host runner: %s fails its check", (_, ask, names) => {
+    expect(failed({}, {}, ask)).toEqual(names.map((name) => name("V2")));
+  });
 });
 
 describe("the stand-in servers", () => {
@@ -452,6 +487,18 @@ describe("the stand-in servers", () => {
       expect(await ask(model.url, ["shell"], [user, result("1"), result(parts)])).toContain("finished");
       expect(model.finished()).toBe(true);
       expect(model.results).toEqual(["1", "2\nExit code: 1"]);
+    } finally {
+      await model.stop();
+    }
+  });
+
+  test("host runner: the model asks a question with the question tool", async () => {
+    const questions = [{ question: "Go on?" }];
+    const model = startModelServer([{ questions }]);
+    try {
+      const said = await ask(model.url, ["bash", "question"], []);
+      expect(said).toContain('"name":"question"');
+      expect(said).toContain(JSON.stringify(JSON.stringify({ questions })));
     } finally {
       await model.stop();
     }
@@ -480,6 +527,11 @@ describe("the stand-in servers", () => {
       const upload = JSON.stringify({ changed_files: { encoding: "base64", data } });
       await send("POST", "/api/tasks/claim");
       await send("POST", "/api/tasks/4242/activity");
+      const wait = (state: string, kind?: string) => ({ events: [{ step: "user_wait", state, kind }] });
+      for (const body of [wait("started", "question"), { events: [{ step: "heartbeat" }] }, wait("finished")]) {
+        await send("POST", "/api/tasks/4242/activity", JSON.stringify(body));
+      }
+      expect(stride.waits).toEqual(["started question", "finished"]);
       await send("PUT", "/api/tasks/4242/changed_files", upload);
       await send("PATCH", "/api/tasks/4242/complete");
       await send("PUT", "/api/tasks/4242/changed_files", upload);

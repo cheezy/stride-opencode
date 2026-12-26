@@ -12,7 +12,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HOOKS_ACTIVE_ENV } from "../../src/hooks-active";
-import { startModelServer } from "./model-server";
+import { drive, PASSWORD_ENV, QUESTION } from "./drive";
+import { startModelServer, type Step } from "./model-server";
 import { launch, ProcessTracker } from "./processes";
 import {
   childEnv,
@@ -48,7 +49,9 @@ export interface HostRun {
   /** The claim, the completion and the sections, in the order they reached the Stride server. */
   flow: string[];
   uploads: Upload[];
-  /** The result of each command, as the model got it. */
+  /** The waiting signals, in the order they reached the Stride server. */
+  waits: string[];
+  /** The result of each step, as the model got it. */
   results: string[];
   finished: boolean;
   offered: string[];
@@ -59,19 +62,30 @@ export interface HostRun {
 
 // --- The script ---
 
-/** The commands the model asks for, one per turn. */
-const commands = (stride: string) => [
-  `printenv ${HOOKS_ACTIVE_ENV}`,
-  `curl -sS -X POST ${stride}/api/tasks/claim -H 'Content-Type: application/json' -d '{"identifier":"${TASK.identifier}"}'`,
+/** What one run is about: sections that pass, an after_doing that fails, or prompts to the user. */
+type Script = "passing" | "refused" | "asking";
+
+const printenv = `printenv ${HOOKS_ACTIVE_ENV}`;
+const claim = (stride: string) =>
+  `curl -sS -X POST ${stride}/api/tasks/claim -H 'Content-Type: application/json' -d '{"identifier":"${TASK.identifier}"}'`;
+
+/** What the model asks for, one per turn. */
+const commands = (stride: string): Step[] => [
+  printenv,
+  claim(stride),
   "printf 'two\\n' >> a.txt && printf 'new\\n' > b.txt",
   `curl -sS -X PATCH ${stride}/api/tasks/${TASK.id}/complete -H 'Content-Type: application/json' -d '{"agent_name":"host-test"}'`,
 ];
 const COMPLETION = 3;
+/** The claim, a command that needs the user's leave, and a question. */
+const prompts = (stride: string): Step[] => [claim(stride), printenv, QUESTION];
 
 const ran = (section: string) => `${section} ${TASK.id} ${TASK.identifier}`;
 /** What must reach the Stride server when every section passes, and when after_doing fails. */
 export const PASSING_FLOW = ["claim", ran("before_doing"), ran("after_doing"), "complete", ran("before_review")];
 export const REFUSED_FLOW = PASSING_FLOW.slice(0, 3);
+/** The waiting signals of a permission prompt and then a question, each answered. */
+export const WAITS = ["started permission", "finished", "started question", "finished"];
 
 // --- The checks ---
 
@@ -85,6 +99,7 @@ export const CHECKS = {
       : "host V2: the same script gives the same result in OpenCode 2.x",
   refusal: (host: Host) => `host ${host}: a failing after_doing stops the completion request`,
   upload: (host: Host) => `host: the changed files reach the stand-in Stride server (${host})`,
+  waits: (host: Host) => `host: a permission prompt and a question each report one start and one end (${host})`,
   outside: (host: Host) => `host: OpenCode calls nothing outside this machine (${host})`,
 };
 
@@ -139,8 +154,8 @@ function uploadProblems({ uploads }: HostRun): string[] {
   ];
 }
 
-/** The checks of one OpenCode version, from its run with passing sections and its run with a failing after_doing. */
-export function checkRuns(host: Host, passing: HostRun, refused: HostRun, pluginVersion: string): Check[] {
+/** The checks of one OpenCode version, from its run of each script. */
+export function checkRuns(host: Host, { passing, refused, asking }: Record<Script, HostRun>, pluginVersion: string): Check[] {
   const both = [passing, refused];
   const check = (name: string, problems: string[]): Check =>
     problems.length === 0 ? { name, ok: true } : { name, ok: false, detail: problems.join("\n") };
@@ -157,7 +172,8 @@ export function checkRuns(host: Host, passing: HostRun, refused: HostRun, plugin
       ...(answer.includes(GATE_TEXT) ? [] : [`the agent did not get after_doing's text, but: ${JSON.stringify(answer)}`]),
     ]),
     check(CHECKS.upload(host), uploadProblems(passing)),
-    check(CHECKS.outside(host), both.flatMap((run) => run.outsideCalls).map((call) => `it tried to reach ${call}`)),
+    check(CHECKS.waits(host), [...unfinished(asking), ...differs("the waiting signals", WAITS, asking.waits)]),
+    check(CHECKS.outside(host), [...both, asking].flatMap((run) => run.outsideCalls).map((call) => `it tried to reach ${call}`)),
   ];
 }
 
@@ -206,25 +222,32 @@ async function prepare(release: Release, dir: string, { limits, signal, tracker 
 }
 
 /** Lets OpenCode work the script once, in a home and a project of its own. */
-async function runScript(host: Host, program: string, dir: string, fails: boolean, context: Context): Promise<HostRun> {
+async function runScript(host: Host, program: string, dir: string, script: Script, context: Context): Promise<HostRun> {
   const { limits, signal, tracker } = context;
   const folders = makeFolders(dir);
   const stride = startStrideServer();
-  const model = startModelServer(commands(stride.url));
+  const asking = script === "asking";
+  const model = startModelServer((asking ? prompts : commands)(stride.url));
   const outside = await startOutsideRecorder();
   try {
-    writeProject(folders, stride.url, fails);
+    writeProject(folders, stride.url, script === "refused");
     writeConfig(host, folders, hostConfig(host, REPO, model.url));
     const logFile = join(dir, "output.log");
-    const args = [...(host === "V2" ? ["--standalone"] : []), "--print-logs", "--auto", "Work the task"];
-    const env = childEnv(folders, outside.url);
-    const options = { cwd: folders.project, env, logFile, limitMs: limits.script, signal, tracker };
-    const { code, timedOut } = await launch([program, "run", ...args], options);
+    const args = asking
+      ? ["serve", "--print-logs", "--hostname", "127.0.0.1", "--port", "0"]
+      : ["run", ...(host === "V2" ? ["--standalone"] : []), "--print-logs", "--auto", "Work the task"];
+    const env = { ...childEnv(folders, outside.url), ...(asking && PASSWORD_ENV) };
+    const { finished } = model;
+    const { code, timedOut } = await launch([program, ...args], {
+      ...{ cwd: folders.project, env, logFile, limitMs: limits.script, signal, tracker },
+      ...(asking && { drive: (over) => drive({ host, logFile, waits: () => stride.waits.length, finished }, over) }),
+    });
     return {
       exitCode: code,
       timedOut,
       flow: stride.flow,
       uploads: stride.uploads,
+      waits: stride.waits,
       results: model.results,
       finished: model.finished(),
       offered: model.offered,
@@ -274,14 +297,16 @@ export async function main(options: Options = {}): Promise<boolean> {
         continue;
       }
       try {
-        const passing = await runScript(host, program, join(dir, "1"), false, context);
-        const refused = await runScript(host, program, join(dir, "2"), true, context);
-        const results = checkRuns(host, passing, refused, pluginVersion);
+        const passing = await runScript(host, program, join(dir, "1"), "passing", context);
+        const refused = await runScript(host, program, join(dir, "2"), "refused", context);
+        const asking = await runScript(host, program, join(dir, "3"), "asking", context);
+        const results = checkRuns(host, { passing, refused, asking }, pluginVersion);
         results.forEach(report);
         if (!results.every((check) => check.ok)) {
           // The folder with the logs is about to be removed.
           print(`\nthe end of the log, passing sections:\n${lastLines(passing.log)}`);
           print(`\nthe end of the log, failing after_doing:\n${lastLines(refused.log)}`);
+          print(`\nthe end of the log, prompts to the user:\n${lastLines(asking.log)}`);
         }
       } catch (error) {
         signal.throwIfAborted();

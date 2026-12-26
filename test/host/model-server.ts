@@ -1,20 +1,23 @@
 // A model on 127.0.0.1 that speaks OpenAI's chat completions and always gives
 // the same answers, so a real OpenCode runs a fixed script with no account
-// (W3385). Each turn asks for the next shell command; the last one is text.
+// (W3385). Each turn asks for the next step; the last one is text.
 
 /** What the shell tool is called: `bash` in OpenCode V1, `shell` in V2. */
 const SHELL_TOOLS = ["bash", "shell"];
 
+/** A shell command, or the arguments of a call to the question tool. */
+export type Step = string | { questions: object[] };
+
 export interface ModelServer {
   /** What OpenCode's provider settings take as `baseURL`. */
   url: string;
-  /** The text of each shell call's result, in the order of the commands. */
+  /** The text of each call's result, in the order of the steps. */
   results: string[];
   /** The tools of the last request that offered any. */
   offered: string[];
   /** Requests this server has no answer for. */
   unknown: string[];
-  /** True when every command has a result and OpenCode got the closing text. */
+  /** True when every step has a result and OpenCode got the closing text. */
   finished(): boolean;
   stop(): Promise<void>;
 }
@@ -46,7 +49,7 @@ function textOf(content: unknown): string {
   return content.map((part: { text?: unknown }) => (typeof part?.text === "string" ? part.text : "")).join("\n");
 }
 
-export function startModelServer(commands: string[]): ModelServer {
+export function startModelServer(steps: Step[]): ModelServer {
   const results: string[] = [];
   const offered: string[] = [];
   const unknown: string[] = [];
@@ -75,16 +78,17 @@ export function startModelServer(commands: string[]): ModelServer {
       const answers = (asked.messages ?? []).filter((message) => message.role === "tool");
       results.splice(0, results.length, ...answers.map((message) => textOf(message.content)));
       const turn = answers.length;
-      if (turn >= commands.length) {
+      if (turn >= steps.length) {
         finished = true;
         return stream({ content: "finished" }, "stop");
       }
-      const args = { command: commands[turn], description: "host test" };
+      const step = steps[turn];
+      const args = typeof step === "string" ? { command: step, description: "host test" } : step;
       const call = {
         index: 0,
         id: `call_${turn}`,
         type: "function",
-        function: { name: shell, arguments: JSON.stringify(args) },
+        function: { name: typeof step === "string" ? shell : "question", arguments: JSON.stringify(args) },
       };
       return stream({ tool_calls: [call] }, "tool_calls");
     },

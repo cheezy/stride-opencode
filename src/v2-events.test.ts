@@ -581,12 +581,15 @@ describe("V2 events", () => {
     expect(stderr).toBe("");
   });
 
-  it("V2 events: only the four events the plugin uses are asked for", async () => {
+  it("V2 events: only the events the plugin uses are asked for", async () => {
     const asked: unknown[] = [];
     const subscribe = (options: { types: string[] }) => (asked.push(options.types), (async function* () {})());
     await serve({ event: { subscribe } });
     expect(asked).toEqual([
-      ["session.created", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"],
+      [
+        ...["session.created", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"],
+        ...["permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"],
+      ],
     ]);
   });
 
@@ -616,7 +619,7 @@ describe("V2 events", () => {
 
   it("V2 events: each event becomes what the core listens to, or nothing", () => {
     const prompt = async () => {};
-    const child = { kind: "child-session" as const, sessionId: "s" };
+    const child = { kind: "child-session" as const, sessionId: "s", parentId: "p" };
     const idle = { kind: "session-idle" as const, sessionId: "s" };
     for (const [event, expected] of [
       [v2Created("s", "p"), child],

@@ -382,9 +382,11 @@ function on409(
   heartbeatLog(root, `task=${who} http=409 error=${err || "conflict"} stopped`, nowMs);
 }
 
-/** What a post's caller may need to know: whether the server answered, and how long it took. */
+/** What a post's caller may need to know: whether the server answered, with which status, and how long it took. */
 export interface PostOutcome {
   answered: boolean;
+  /** The HTTP status, or 0 for no answer. */
+  status: number;
   elapsedMs: number;
 }
 
@@ -451,7 +453,7 @@ export async function postHeartbeat(
   } catch {
     // never fatal
   }
-  return { answered: status !== 0, elapsedMs: performance.now() - startedAt };
+  return { answered: status !== 0, status, elapsedMs: performance.now() - startedAt };
 }
 
 /**
