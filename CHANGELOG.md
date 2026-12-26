@@ -24,7 +24,9 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
-## [Unreleased]
+## [1.54.0] - 2026-12-26
+
+**To update from 1.53.0:** change a pinned tag to `#v1.54.0`, or remove OpenCode's copy of the plugin (the README's "Updating an existing install" has the folder for each version), or run `git pull` in a clone. Then restart OpenCode; V2 keeps a background server, so run `opencode service restart` first. The skills, subagents, commands and `AGENTS.md` are the same as in 1.53.0, so there is nothing to copy again. From an older release, follow all of those steps.
 
 ### Added — the waiting signal (W3388, a port of stride W3378)
 
