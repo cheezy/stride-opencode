@@ -24,7 +24,9 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
-## [Unreleased]
+## [1.55.0] - 2026-12-29
+
+**To update from 1.54.0:** change a pinned tag to `#v1.55.0`, or remove OpenCode's copy of the plugin (the README's "Updating an existing install" has the folder for each version), or run `git pull` in a clone. Two skills, two of their scripts and `AGENTS.md` changed as well, so copy the skills and `AGENTS.md` again. Then restart OpenCode; V2 keeps a background server, so run `opencode service restart` first. From an older release, follow all of the README's steps.
 
 ### Added — a turn that ends while a task is held shows as waiting (W3406, a port of stride W3405)
 
@@ -33,10 +35,6 @@ The waiting signal started only on a permission prompt or a question, so an agen
 - An idle main session that holds a task now sends one `user_wait` start of the kind `question`, after 15 seconds and only when no subagent of it is busy and no shell command or background job of it still runs. The next turn, or the next tool call, ends it.
 - The plugin decides this from events, ids and states only, never from what the agent or the user wrote. It now also listens to V1's `session.status` and to V2's `session.execution.started`, `session.deleted`, `shell.created`, `shell.exited`, `shell.deleted` and `experimental.job.updated`.
 - The README lists what OpenCode cannot tell, such as a V1 command left running with `&`.
-
-## [1.55.0] - 2026-12-29
-
-**To update from 1.54.0:** change a pinned tag to `#v1.55.0`, or remove OpenCode's copy of the plugin (the README's "Updating an existing install" has the folder for each version), or run `git pull` in a clone. Two skills, two of their scripts and `AGENTS.md` changed as well, so copy the skills and `AGENTS.md` again. Then restart OpenCode; V2 keeps a background server, so run `opencode service restart` first. From an older release, follow all of the README's steps.
 
 ### Security (D604, a port of stride D600)
 
