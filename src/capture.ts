@@ -17,17 +17,11 @@
  * missing, not in a repo, no commits to diff) so callers can treat this
  * strictly as "best-effort capture" — it never throws.
  */
-// Only the loop-state record (W2150) uses node:fs directly, because it has
-// rules of its own; every other file and every git call goes through ./runtime.
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { readText, removeFile, runGit, writeText } from "./runtime";
+import { existsSync } from "node:fs";
+import { AUTH_PATH, authFiles, comparable, statOf, withoutAuthPathspecs, withoutToken } from "./auth-files";
+import { readText, removeFile, runGit } from "./runtime";
+import { blocksStateFile, removeStateFile, strideDirUsable, writeStateFile } from "./state-file";
+import { readAuth } from "./stride-auth";
 
 export interface ChangedFile {
   path: string;
@@ -67,6 +61,9 @@ export interface AfterGoalStatus {
   goalId: string | null;
   env: Record<string, string>;
 }
+
+/** A state file's text that a killed process left beside it (writeStateFile). */
+const ROOT_ARTIFACT_STAGED = /^\.stride-[a-z.-]+\.tmp\.[0-9]+\.[0-9a-f]+$/;
 
 /**
  * Capture the per-file diff snapshot.
@@ -129,6 +126,14 @@ export async function captureChangedFiles(
     // exact-match entry for the same reason.
     LOOP_STATE_FILE,
   ]);
+  const auth = await authFiles(cwd);
+  const authTargets = new Set(auth.targets.map(comparable));
+  // By its name, the name a link of it leads to, or being the same file.
+  const isAuth = (file: string) => {
+    if (AUTH_PATH.test(file) || authTargets.has(comparable(file))) return true;
+    const st = statOf(file, cwd);
+    return st !== null && auth.ids.has(`${st.dev}:${st.ino}`);
+  };
 
   // Dedupe by path (tracked and untracked should not overlap, but the Set
   // makes the single-entry-per-path invariant explicit)
@@ -136,12 +141,18 @@ export async function captureChangedFiles(
   const seen = new Set<string>();
   for (const p of [...trackedList, ...untrackedSet]) {
     // (W2150) `.stride/` is skipped by PREFIX, not by exact match: the
-    // loop-state writer's staging file `.stride/loop-state.<pid>.<ts>.<rand>.tmp`
-    // is normally renamed or unlinked, but an orphan left by a killed process
+    // state writer's staging file (./state-file) is normally renamed or
+    // unlinked, but an orphan left by a killed process
     // would otherwise pass the untracked net and be uploaded. This matches
     // stride-pi's changed-files.ts and the shell hook, and covers every future
     // sibling under the runtime directory without a new entry each time.
-    if (p && !p.startsWith(".stride/") && !ROOT_ARTIFACTS.has(p) && !seen.has(p)) {
+    if (
+      !p.startsWith(".stride/") &&
+      !ROOT_ARTIFACTS.has(p) &&
+      !ROOT_ARTIFACT_STAGED.test(p) &&
+      !seen.has(p) &&
+      !isAuth(p)
+    ) {
       seen.add(p);
       allPaths.push(p);
     }
@@ -159,6 +170,8 @@ export async function captureChangedFiles(
   ]);
   const trackedBinaries = parseBinaryPaths(numstat);
 
+  const withoutAuth = withoutAuthPathspecs(auth.targets);
+  const token = readAuth(cwd)?.token ?? "";
   const result: ChangedFile[] = [];
   for (const file of allPaths) {
     const isUntracked = untrackedSet.has(file);
@@ -169,14 +182,13 @@ export async function captureChangedFiles(
       // Synthesize a new-file unified patch via `git diff --no-index /dev/null <file>`
       // Exit code 1 is expected (files differ). The `--` keeps a name that
       // starts with a dash a name: as an option, --output=x would empty x.
-      diffText = await gitStdout(cwd, [
-        "diff",
-        "--no-index",
-        ...PLAIN_DIFF,
-        "--",
-        "/dev/null",
-        file,
-      ]);
+      // For a folder, or a link to one, git reads the file named "null" inside
+      // it, which .stride_auth.md can point at, and a link to a named pipe
+      // would wait forever. Neither has text; a dangling link does.
+      const st = statOf(file, cwd);
+      if (!st || st.isFile()) {
+        diffText = await gitStdout(cwd, ["diff", "--no-index", ...PLAIN_DIFF, "--", "/dev/null", file]);
+      }
       // Binary detection: --no-index emits a "Binary files ... differ" sentinel
       // anywhere in the output for binaries; sniffing it is more reliable than
       // a NUL-byte grep (which over-flags in some shells).
@@ -191,18 +203,21 @@ export async function captureChangedFiles(
       diffText = BIN_PLACEHOLDER;
     } else if (!isUntracked) {
       // Tracked: working-tree diff vs base (committed + staged + unstaged)
-      // --literal-pathspecs: `[id].tsx` is that file, not every file it matches.
+      // literal: `[id].tsx` is that file, not every file it matches. The
+      // credentials files are excluded as well, since a file that became a
+      // folder stands for all in it. A submodule shows as its commit only.
       diffText = await gitStdout(cwd, [
-        "--literal-pathspecs",
         "diff",
+        "--submodule=short",
         ...PLAIN_DIFF,
         resolvedBase,
         "--",
-        file,
+        `:(literal)${file}`,
+        ...withoutAuth,
       ]);
     }
 
-    diffText = truncateDiff(diffText);
+    diffText = truncateDiff(withoutToken(diffText, token));
     result.push({ path: file, diff: diffText });
   }
 
@@ -341,100 +356,7 @@ function truncateDiff(diff: string): string {
   return lines.slice(0, MAX_LINES - 1).join("\n") + "\n" + TRUNC_MARKER;
 }
 
-// --- PUT helpers (G162 + G174 ports; D54 credential resolution) ---
-//
-// extractApiBase / extractToken pull the Stride API URL and Bearer token out of
-// the agent's intercepted completion command — same regex shape as the bash
-// hook's grep -oE pipeline. resolveStrideApiUrl / resolveStrideApiToken (the
-// D54 port) prefer $projectDir/.stride_auth.md as the primary source so the
-// upload still works when the completion curl used shell variables
-// ($STRIDE_API_URL / $STRIDE_API_TOKEN), falling back to the command literals
-// for back-compat.
-const API_BASE_RE = /https?:\/\/[A-Za-z0-9._-]+(?::[0-9]+)?/;
-const TOKEN_RE = /Bearer +([A-Za-z0-9._+/=-]+)/;
-
-export function extractApiBase(command: string): string | null {
-  if (!command) return null;
-  const match = command.match(API_BASE_RE);
-  return match ? match[0] : null;
-}
-
-export function extractToken(command: string): string | null {
-  if (!command) return null;
-  const match = command.match(TOKEN_RE);
-  return match ? match[1] : null;
-}
-
-/** Filename of the Stride auth file, the primary credential source (D54). */
-export const AUTH_FILE = ".stride_auth.md";
-
-// URL pattern for the `.stride_auth.md` `**API URL:**` line — mirrors the bash
-// hook's `grep -oE 'https?://[A-Za-z0-9._:/-]+'` (host:port + path chars; stops
-// at the closing backtick, which is not in the character class).
-const AUTH_URL_RE = /https?:\/\/[A-Za-z0-9._:/-]+/;
-
-/**
- * Read the lines of `$projectDir/.stride_auth.md`, or `null` if the file is
- * absent or unreadable. Best-effort — never throws.
- */
-async function readAuthFileLines(projectDir: string): Promise<string[] | null> {
-  const text = await readText(`${projectDir}/${AUTH_FILE}`);
-  return text === null ? null : text.split("\n");
-}
-
-/**
- * Resolve the Stride API base URL for the changed_files upload — D54 port of
- * `stride-hook.sh:resolve_stride_api_url`.
- *
- * Primary source: the `**API URL:** \`<url>\`` line in
- * `$projectDir/.stride_auth.md`. Falls back to a literal URL in the intercepted
- * completion `command` when the auth file is absent or has no URL line. Returns
- * `null` if neither yields a URL. Best-effort — never throws.
- */
-export async function resolveStrideApiUrl(
-  projectDir: string,
-  command: string,
-): Promise<string | null> {
-  const lines = await readAuthFileLines(projectDir);
-  if (lines) {
-    for (const line of lines) {
-      if (line.includes("**API URL:**")) {
-        const match = line.match(AUTH_URL_RE);
-        if (match) return match[0];
-      }
-    }
-  }
-  return extractApiBase(command);
-}
-
-/**
- * Resolve the Stride API bearer token for the changed_files upload — D54 port
- * of `stride-hook.sh:resolve_stride_api_token`.
- *
- * Primary source: the PRODUCTION `**API Token:** \`<token>\`` line in
- * `$projectDir/.stride_auth.md` — deliberately NOT the `**Local API Token:**`
- * line. The literal substring `**API Token:**` does not occur within
- * `**Local API Token:**` (no `**` immediately precedes `API` there), so a plain
- * `includes` check discriminates exactly as the bash hook's
- * `grep -E '\*\*API Token:\*\*'` does. Falls back to a literal `Bearer <token>`
- * in the intercepted `command`. Returns `null` if neither yields a token. Never
- * logs the token. Best-effort — never throws.
- */
-export async function resolveStrideApiToken(
-  projectDir: string,
-  command: string,
-): Promise<string | null> {
-  const lines = await readAuthFileLines(projectDir);
-  if (lines) {
-    for (const line of lines) {
-      if (line.includes("**API Token:**")) {
-        const match = line.match(/`([^`]+)`/);
-        if (match) return match[1];
-      }
-    }
-  }
-  return extractToken(command);
-}
+// --- PUT helpers (G162 + G174 ports) ---
 
 /**
  * Fire-and-forget PUT the captured snapshot to the Stride server.
@@ -492,6 +414,8 @@ export async function putChangedFiles(
         "Content-Type": "application/json",
       },
       body,
+      // The token and the diff go to the configured server and nowhere else.
+      redirect: "manual",
       // (W1498) The PUT is awaited inside the blocking after_doing gate, so a
       // hung server must not hold completion hostage. Abort maps to the
       // transport-failure catch below (return 0 → self-heal retries). 10s is
@@ -565,7 +489,7 @@ export function taskSkipsDiffUpload(
  * to run" without gating. Mirrors {@link putChangedFiles}'s fail-soft handling
  * and abort timeout; unlike a mutating PUT, a failed detection is silent (no
  * stderr warning) because a missing after_goal is the common, non-noteworthy
- * case. Takes already-resolved `apiBase`/`token` (via resolveStrideApiUrl/Token)
+ * case. Takes already-resolved `apiBase`/`token` (from ./stride-auth)
  * — it never reads credentials or an env var itself.
  */
 export async function getAfterGoalStatus(
@@ -582,6 +506,7 @@ export async function getAfterGoalStatus(
       headers: {
         Authorization: `Bearer ${token}`,
       },
+      redirect: "manual",
       // Same abort budget as putChangedFiles — a hung server must not stall the
       // caller; an abort takes the transport-failure path (return null) below.
       signal: AbortSignal.timeout(PUT_TIMEOUT_MS),
@@ -616,17 +541,6 @@ export async function getAfterGoalStatus(
   }
 }
 
-/**
- * Write one of the hook's own state files, `name` being its path from the
- * project root. The text is staged under `.stride/` even for a file in the
- * root: captureChangedFiles skips that folder whole, but root files only by
- * exact name, so a half-written copy left there would be uploaded as task
- * output. Rejects when the file could not be written.
- */
-export function writeStateFile(projectDir: string, name: string, text: string): Promise<void> {
-  return writeText(`${projectDir}/${name}`, text, `${projectDir}/.stride`);
-}
-
 /** The diff-upload outcome's file, in the project root. */
 const DIFF_UPLOAD_STATE_FILE = ".stride-diff-upload-state";
 
@@ -645,16 +559,11 @@ export async function recordDiffUploadState(
   httpCode: number,
   base?: string,
 ): Promise<void> {
-  try {
-    const baseLine = base ? `base=${base}\n` : "";
-    await writeStateFile(
-      projectDir,
-      DIFF_UPLOAD_STATE_FILE,
-      `task_id=${taskId}\nhttp_code=${httpCode}\n${baseLine}`,
-    );
-  } catch {
-    // best-effort — never block on a failed state write
-  }
+  const baseLine = base ? `base=${base}\n` : "";
+  writeStateFile(
+    `${projectDir}/${DIFF_UPLOAD_STATE_FILE}`,
+    `task_id=${taskId}\nhttp_code=${httpCode}\n${baseLine}`,
+  );
 }
 
 /**
@@ -669,12 +578,8 @@ export async function recordDiffUploadState(
 export async function markDiffUploadUnresolved(
   projectDir: string,
 ): Promise<void> {
-  try {
-    const existing = (await readText(`${projectDir}/${DIFF_UPLOAD_STATE_FILE}`)) ?? "";
-    await writeStateFile(projectDir, DIFF_UPLOAD_STATE_FILE, `${existing}unresolved=yes\n`);
-  } catch {
-    // best-effort — never block on a failed state write
-  }
+  const existing = (await readText(`${projectDir}/${DIFF_UPLOAD_STATE_FILE}`)) ?? "";
+  writeStateFile(`${projectDir}/${DIFF_UPLOAD_STATE_FILE}`, `${existing}unresolved=yes\n`);
 }
 
 /**
@@ -714,11 +619,7 @@ export async function writeEnvCache(
   projectDir: string,
   env: Record<string, string>,
 ): Promise<void> {
-  try {
-    await writeStateFile(projectDir, ENV_CACHE_FILE, JSON.stringify(env, null, 2) + "\n");
-  } catch {
-    // best-effort — never block on a failed state write
-  }
+  writeStateFile(`${projectDir}/${ENV_CACHE_FILE}`, JSON.stringify(env, null, 2) + "\n");
 }
 
 /**
@@ -799,72 +700,37 @@ export function completedAtNow(now: Date = new Date()): string {
 
 /**
  * (W2150) Atomic and never fatal — the mechanics of write_loop_state. A plain
- * write is NOT atomic (a reader can see a half-file), so the payload is staged
- * on a temp path inside the destination `.stride/` directory and renamed into
- * place same-filesystem. Best-effort: every failure path cleans up the temp and
- * returns false; a completion never fails because this did.
+ * write is NOT atomic (a reader can see a half-file), so ./state-file stages
+ * the payload and renames it into place. Best-effort: false on every failure;
+ * a completion never fails because this did.
  */
 export async function writeLoopState(
   projectDir: string,
   record: LoopStateRecord,
 ): Promise<boolean> {
-  const dir = `${projectDir}/.stride`;
   const dest = `${projectDir}/${LOOP_STATE_FILE}`;
-  let tmp = "";
-  try {
-    // A rename onto a fifo/socket/directory would "succeed" and put the record
-    // where no reader looks. Refuse a non-regular destination, as the shell does.
-    // lstat, not stat: statSync RESOLVES symlinks, so a link pointing at a
-    // regular file passes isFile() and the rename would replace the link while
-    // a plain write would truncate its target. lstat sees the link itself.
-    // (W2152: mirrored from recordInjection, which hit the same weakness.)
-    try {
-      if (!lstatSync(dest).isFile()) {
-        process.stderr.write(
-          "stride: loop-state path is not a regular file; not recording\n",
-        );
-        return false;
-      }
-    } catch {
-      // ENOENT — the ordinary first-write case.
-    }
-    mkdirSync(dir, { recursive: true });
-    tmp = `${dir}/loop-state.${process.pid}.${Date.now()}.${Math.random()
-      .toString(36)
-      .slice(2, 8)}.tmp`;
-    // Key order and the trailing newline match the shell writer's jq object
-    // literal and its `printf '%s\n'`. needs_review is written as the boolean
-    // it already is — never String()'d.
-    const json =
-      JSON.stringify({
-        identifier: record.identifier,
-        needs_review: record.needs_review,
-        completed_at: record.completed_at,
-        session_id: record.session_id,
-      }) + "\n";
-    // Created 0600 rather than written-then-chmod'd: staging without a mode
-    // and narrowing it afterwards leaves the payload world-readable for the
-    // window in between, and a failed chmod would rename a 0644 file into
-    // place. Matches the Pi twin, which passes the mode at creation time.
-    writeFileSync(tmp, json, { encoding: "utf-8", mode: 0o600 });
-    renameSync(tmp, dest);
-    return true;
-  } catch {
-    try {
-      if (tmp) rmSync(tmp, { force: true });
-    } catch {
-      // best effort
-    }
-    // The shell announces every failure branch, and Pi mirrors it. Without
-    // this an operator sees a green completion and an absent record with no
-    // explanation. Still best-effort and still non-fatal.
-    try {
-      process.stderr.write("stride: could not record the loop state; continuing\n");
-    } catch {
-      // best effort
-    }
+  // A rename onto a fifo or a socket would "succeed" and put the record where
+  // no reader looks.
+  if (strideDirUsable(projectDir) && blocksStateFile(dest)) {
+    process.stderr.write("stride: loop-state path is not a regular file; not recording\n");
     return false;
   }
+  // Key order and the trailing newline match the shell writer's jq object
+  // literal and its `printf '%s\n'`. needs_review is written as the boolean
+  // it already is — never String()'d.
+  const json =
+    JSON.stringify({
+      identifier: record.identifier,
+      needs_review: record.needs_review,
+      completed_at: record.completed_at,
+      session_id: record.session_id,
+    }) + "\n";
+  if (writeStateFile(dest, json)) return true;
+  // The shell announces every failure branch, and Pi mirrors it. Without
+  // this an operator sees a green completion and an absent record with no
+  // explanation. Still best-effort and still non-fatal.
+  process.stderr.write("stride: could not record the loop state; continuing\n");
+  return false;
 }
 
 /**
@@ -880,6 +746,7 @@ export async function writeLoopState(
 export async function readLoopState(
   projectDir: string,
 ): Promise<LoopStateRecord | null> {
+  if (!strideDirUsable(projectDir)) return null;
   const text = await readText(`${projectDir}/${LOOP_STATE_FILE}`);
   if (text === null) return null;
   let parsed: unknown;
@@ -911,9 +778,9 @@ export async function readLoopState(
  */
 export async function clearLoopState(projectDir: string): Promise<void> {
   const dest = `${projectDir}/${LOOP_STATE_FILE}`;
-  await removeFile(dest);
+  removeStateFile(projectDir, LOOP_STATE_FILE);
   try {
-    if (existsSync(dest)) {
+    if (strideDirUsable(projectDir) && existsSync(dest)) {
       process.stderr.write(
         `stride: could not clear the loop state at ${dest}; a stale completion record remains\n`,
       );
@@ -938,9 +805,9 @@ export async function writeCanonicalResponse(
   response: unknown,
 ): Promise<void> {
   try {
-    await writeStateFile(projectDir, CANONICAL_RESPONSE_FILE, JSON.stringify(response) + "\n");
+    writeStateFile(`${projectDir}/${CANONICAL_RESPONSE_FILE}`, JSON.stringify(response) + "\n");
   } catch {
-    // best-effort — never block on a failed capture write
+    // a payload that is not JSON-serializable: nothing to capture
   }
 }
 
@@ -955,6 +822,7 @@ export async function writeCanonicalResponse(
 export async function readCanonicalResponse(
   projectDir: string,
 ): Promise<unknown | null> {
+  if (!strideDirUsable(projectDir)) return null;
   try {
     const text = await readText(`${projectDir}/${CANONICAL_RESPONSE_FILE}`);
     return text === null ? null : JSON.parse(text);

@@ -26,15 +26,8 @@
  *
  * This module deliberately imports nothing from ./index (no import cycle).
  */
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  renameSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
+import { blocksStateFile, strideDirUsable, writeStateFile } from "./state-file";
 
 /**
  * A usable identifier stem. In JavaScript, `$` without the `m` flag anchors at
@@ -88,65 +81,33 @@ function warn(message: string): void {
 }
 
 /**
- * Save a claimed task's data object to `.stride/.task-<stem>.json`.
- *
- * Atomic: the JSON is staged in a temp file inside `.stride/` (same filesystem)
- * and renamed over the destination, so a reader sees either the old file or
- * the new one, never a partial write. The temp file is created mode 0600 and
- * removed on every failure path. A destination that exists but is not a regular
- * file (a directory, fifo or symlink) is refused rather than written through.
+ * Save a claimed task's data object to `.stride/.task-<stem>.json`, whole or
+ * not at all, mode 0600. A link at the destination is replaced; anything else
+ * that is not a file is left alone.
  *
  * Serialised compactly with a trailing newline, the same bytes `jq -c` gives
  * the shell twin. Ids above 2^53 would lose precision in a JSON.parse round
  * trip; Stride task ids are far below that.
- *
- * `rename` exists only so a test can make the final rename fail after the temp
- * file has been written; production callers never pass it.
  *
  * @returns the stem written, or null when nothing was written. Never throws.
  */
 export async function writeTaskFile(
   projectDir: string,
   data: Record<string, unknown>,
-  rename: (from: string, to: string) => void = renameSync,
 ): Promise<string | null> {
-  let tmp = "";
-  try {
-    const stem = taskFileStem(data);
-    if (!stem) {
-      warn("no usable file name for the claimed task (identifier and id both rejected); skipping the task file");
-      return null;
-    }
-    const dir = `${projectDir}/.stride`;
-    const dest = taskFilePath(projectDir, stem);
-    // lstat, not stat: a symlink must be judged as itself, not by its target.
-    try {
-      if (!lstatSync(dest).isFile()) {
-        warn("something other than a plain file sits at the task-file destination; leaving it alone");
-        return null;
-      }
-    } catch {
-      // ENOENT — the ordinary first write for this task.
-    }
-    mkdirSync(dir, { recursive: true });
-    tmp = `${dir}/task-file.${process.pid}.${Date.now()}.${Math.random()
-      .toString(36)
-      .slice(2, 8)}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data) + "\n", {
-      encoding: "utf-8",
-      mode: 0o600,
-    });
-    rename(tmp, dest);
-    return stem;
-  } catch {
-    try {
-      if (tmp) rmSync(tmp, { force: true });
-    } catch {
-      // best effort
-    }
-    warn("could not save the claimed task file; the claim is unaffected");
+  const stem = taskFileStem(data);
+  if (!stem) {
+    warn("no usable file name for the claimed task (identifier and id both rejected); skipping the task file");
     return null;
   }
+  const dest = taskFilePath(projectDir, stem);
+  if (strideDirUsable(projectDir) && blocksStateFile(dest)) {
+    warn("something other than a plain file sits at the task-file destination; leaving it alone");
+    return null;
+  }
+  if (writeStateFile(dest, JSON.stringify(data) + "\n")) return stem;
+  warn("could not save the claimed task file; the claim is unaffected");
+  return null;
 }
 
 /**
@@ -161,7 +122,7 @@ export async function removeTaskFile(
 ): Promise<void> {
   try {
     const stem = taskFileStem(data);
-    if (!stem) return;
+    if (!stem || !strideDirUsable(projectDir)) return;
     const dest = taskFilePath(projectDir, stem);
     let removable = false;
     try {

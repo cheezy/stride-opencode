@@ -488,11 +488,10 @@ snapshot: the file bytes are wrapped in a base64 transport envelope —
 edge request filter cannot misread a unified code diff as an attack and
 drop the upload (the envelope and its rules are owned by
 [`docs/diff-contract.md`](https://raw.githubusercontent.com/cheezy/kanban/refs/heads/main/docs/diff-contract.md);
-do not duplicate them here). URL and Bearer token are resolved from
-`$PROJECT_DIR/.stride_auth.md` FIRST (its `**API URL:**` and
-`**API Token:**` lines), falling back to values extracted from the agent's
-intercepted completion curl when the auth file is absent or incomplete — so
-the upload works whether the curl used literal values or
+do not duplicate them here). URL and Bearer token are read only from
+`$PROJECT_DIR/.stride_auth.md` (its `**API URL:**` and `**API Token:**`
+lines), never from the agent's completion curl — so the upload works
+whether the curl used literal values or
 `$STRIDE_API_URL`/`$STRIDE_API_TOKEN` shell variables. Missing any
 prerequisite (no cached `TASK_ID`, no URL, no token) is a silent no-op; the
 on-disk snapshot remains for older deployments. The PUT lands before the

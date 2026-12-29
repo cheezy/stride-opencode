@@ -29,10 +29,10 @@ import {
   liveReportingFileOff,
   maybeHeartbeat,
   plainClaimId,
-  readAuth,
   takeStopNotice,
   type HeartbeatDeps,
 } from "./heartbeat";
+import { readAuth } from "./stride-auth";
 
 const TOKEN = "stride_test_tok.ABC~+/=-";
 const NOW_SEC = 1_800_000_000;
@@ -301,6 +301,8 @@ describe("gates", () => {
       "http://localhost.evil.com",
       "http://[::1]:4000",
       "ftp://stride.example.com",
+      "https://evil.example@stride.example.com",
+      "https://evil.example/@stride.example.com",
     ];
     for (const url of bad) {
       writeAuth(url);

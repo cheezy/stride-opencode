@@ -20,9 +20,9 @@
  *     that moves the name to a new field cannot let every sub-skill through
  */
 
-import { readFileSync } from "node:fs";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { readTextFile, strideDirUsable } from "./state-file";
 
 /**
  * Tool names that opencode (or other compatible hosts) may use to activate
@@ -99,7 +99,10 @@ interface MarkerContent {
 export function gateSkillActivation(input: GateInput): GateDecision {
   const env = input.env ?? process.env;
   const now = input.now ?? Date.now();
-  const fsImpl = input.fs ?? { existsSync, readFileSync };
+  const fsImpl = input.fs ?? {
+    existsSync: (path: string) => strideDirUsable(input.projectDir) && existsSync(path),
+    readFileSync: readTextFile,
+  };
 
   // Override: bypass entirely for plugin debugging or scripted CI.
   if (env.STRIDE_ALLOW_DIRECT === "1") {

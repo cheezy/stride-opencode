@@ -17,10 +17,6 @@ import { $ } from "bun";
 import {
   captureChangedFiles,
   resolveSnapshotBase,
-  extractApiBase,
-  extractToken,
-  resolveStrideApiUrl,
-  resolveStrideApiToken,
   putChangedFiles,
   taskSkipsDiffUpload,
   recordDiffUploadState,
@@ -37,9 +33,7 @@ import {
   writeLoopState,
   clearLoopState,
   readLoopState,
-  writeStateFile,
   ENV_CACHE_FILE,
-  AUTH_FILE,
   loopStateSafe,
   completedAtNow,
   PUT_TIMEOUT_MS,
@@ -48,6 +42,8 @@ import {
   MAX_LINES,
   type ChangedFile,
 } from "./capture";
+import { writeStateFile } from "./state-file";
+import { STRIDE_AUTH_FILE, readAuth } from "./stride-auth";
 
 /**
  * Test fixture helper — initialize a git repo in a temp dir,
@@ -326,41 +322,6 @@ describe("captureChangedFiles — D67 root-artifact exclusion", () => {
     } finally {
       cleanup(dir);
     }
-  });
-});
-
-describe("extractApiBase / extractToken", () => {
-  it("pulls https URL out of a /complete curl", () => {
-    const cmd = 'curl -X PATCH https://stride.example.com/api/tasks/42/complete -H "Authorization: Bearer test_token_abc123"';
-    expect(extractApiBase(cmd)).toBe("https://stride.example.com");
-  });
-
-  it("pulls http URL with port out of a curl", () => {
-    const cmd = "curl -X PATCH http://localhost:4000/api/tasks/42/complete -H 'Authorization: Bearer tok'";
-    expect(extractApiBase(cmd)).toBe("http://localhost:4000");
-  });
-
-  it("returns null on empty command", () => {
-    expect(extractApiBase("")).toBeNull();
-    expect(extractToken("")).toBeNull();
-  });
-
-  it("returns null when no URL is present", () => {
-    expect(extractApiBase("git status")).toBeNull();
-  });
-
-  it("pulls Bearer token out of an Authorization header", () => {
-    const cmd = 'curl -X PATCH https://stride.example.com/api/tasks/42/complete -H "Authorization: Bearer test_token_abc123"';
-    expect(extractToken(cmd)).toBe("test_token_abc123");
-  });
-
-  it("returns null when no Bearer token is present", () => {
-    expect(extractToken("curl https://stride.example.com/api/tasks/42/complete")).toBeNull();
-  });
-
-  it("handles tokens with allowed special characters", () => {
-    const cmd = 'curl -H "Authorization: Bearer stride_dev_abc.+/=-XYZ"';
-    expect(extractToken(cmd)).toBe("stride_dev_abc.+/=-XYZ");
   });
 });
 
@@ -829,110 +790,6 @@ describe("writeEnvCache / readEnvCache / clearEnvCache (W1496)", () => {
     } finally {
       cleanup(dir);
     }
-  });
-});
-
-describe("resolveStrideApiUrl / resolveStrideApiToken (D54)", () => {
-  const PROD_TOKEN = "stride_dev_PRODtoken123+/=";
-  const LOCAL_TOKEN = "stride_dev_LOCALtoken456";
-  const AUTH_URL = "https://www.stridelikeaboss.com";
-
-  // Mirrors the real .stride_auth.md shape: a Local line AND a production line,
-  // with the Local line listed FIRST to prove order doesn't fool resolution.
-  const fullAuth = [
-    "# Stride API Authentication",
-    "",
-    "## API Configuration",
-    "",
-    `- **API URL:** \`${AUTH_URL}\``,
-    `- **Local API Token:** \`${LOCAL_TOKEN}\``,
-    `- **API Token:** \`${PROD_TOKEN}\``,
-    "- **User Email:** `me@example.com`",
-    "",
-  ].join("\n");
-
-  function writeAuth(dir: string, body: string): void {
-    writeFileSync(join(dir, ".stride_auth.md"), body);
-  }
-
-  let dir: string;
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "stride-auth-"));
-  });
-  afterEach(() => cleanup(dir));
-
-  it("resolves URL and token from .stride_auth.md as the PRIMARY source", async () => {
-    writeAuth(dir, fullAuth);
-    // The command carries DIFFERENT literals — the auth file must win.
-    const cmd =
-      "curl -X PUT https://other.example.com/api -H 'Authorization: Bearer cmd_token_zzz'";
-    expect(await resolveStrideApiUrl(dir, cmd)).toBe(AUTH_URL);
-    expect(await resolveStrideApiToken(dir, cmd)).toBe(PROD_TOKEN);
-  });
-
-  it("resolves the production **API Token:** line, NOT **Local API Token:**", async () => {
-    writeAuth(dir, fullAuth);
-    const token = await resolveStrideApiToken(dir, "");
-    expect(token).toBe(PROD_TOKEN);
-    expect(token).not.toBe(LOCAL_TOKEN);
-  });
-
-  it("never returns the Local token when ONLY the Local line is present", async () => {
-    writeAuth(dir, `- **Local API Token:** \`${LOCAL_TOKEN}\`\n`);
-    // No command fallback either → null, and crucially NOT the Local token.
-    const token = await resolveStrideApiToken(dir, "");
-    expect(token).toBeNull();
-    expect(token).not.toBe(LOCAL_TOKEN);
-  });
-
-  it("falls back to command literals when the auth file is absent", async () => {
-    const cmd =
-      'curl -X PUT https://fallback.example.com/api/tasks/9/complete -H "Authorization: Bearer fallback_tok_abc"';
-    expect(await resolveStrideApiUrl(dir, cmd)).toBe("https://fallback.example.com");
-    expect(await resolveStrideApiToken(dir, cmd)).toBe("fallback_tok_abc");
-  });
-
-  it("falls back to command literals when the auth file lacks the relevant lines", async () => {
-    writeAuth(dir, "# Stride API Authentication\n\n- **User Email:** `me@example.com`\n");
-    const cmd = "curl https://cmd.example.com -H 'Authorization: Bearer cmd_only_tok'";
-    expect(await resolveStrideApiUrl(dir, cmd)).toBe("https://cmd.example.com");
-    expect(await resolveStrideApiToken(dir, cmd)).toBe("cmd_only_tok");
-  });
-
-  it("returns null when neither the auth file nor the command yields creds", async () => {
-    expect(await resolveStrideApiUrl(dir, "")).toBeNull();
-    expect(await resolveStrideApiToken(dir, "")).toBeNull();
-  });
-
-  it("never logs the resolved token (no console/stderr leak)", async () => {
-    writeAuth(dir, fullAuth);
-    const sink: string[] = [];
-    const origLog = console.log;
-    const origErr = console.error;
-    const origWarn = console.warn;
-    const origStderr = process.stderr.write.bind(process.stderr);
-    console.log = (...a: unknown[]) => void sink.push(a.join(" "));
-    console.error = (...a: unknown[]) => void sink.push(a.join(" "));
-    console.warn = (...a: unknown[]) => void sink.push(a.join(" "));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (process.stderr as any).write = (chunk: unknown) => {
-      sink.push(String(chunk));
-      return true;
-    };
-    try {
-      const token = await resolveStrideApiToken(
-        dir,
-        `curl -H 'Authorization: Bearer ${PROD_TOKEN}'`,
-      );
-      expect(token).toBe(PROD_TOKEN);
-    } finally {
-      console.log = origLog;
-      console.error = origErr;
-      console.warn = origWarn;
-      process.stderr.write = origStderr;
-    }
-    expect(sink.join("\n")).not.toContain(PROD_TOKEN);
-    expect(sink.join("\n")).not.toContain(LOCAL_TOKEN);
   });
 });
 
@@ -1469,7 +1326,7 @@ describe("writeLoopState / clearLoopState (W2150)", () => {
       chmodSync(join(dir, ".stride"), 0o500);
       expect(await writeLoopState(dir, REC)).toBe(false);
       const leftovers = readdirSync(join(dir, ".stride")).filter((f) =>
-        /^loop-state\..*\.tmp$/.test(f),
+        f.includes(".tmp."),
       );
       expect(leftovers).toEqual([]);
     } finally {
@@ -1848,9 +1705,9 @@ describe("capture — git and file access through runtime.ts (W3380)", () => {
   });
 
   it("a byte order mark does not hide the auth file's URL or spoil the env cache", async () => {
-    writeFileSync(join(dir, AUTH_FILE), "\ufeff- **API URL:** `http://localhost:1`\n");
+    writeFileSync(join(dir, STRIDE_AUTH_FILE), "\ufeff- **API URL:** `http://localhost:1`\n- **API Token:** `t`\n");
     writeFileSync(join(dir, ENV_CACHE_FILE), '\ufeff{"TASK_ID":"42"}\n');
-    expect(await resolveStrideApiUrl(dir, "")).toBe("http://localhost:1");
+    expect(readAuth(dir)).toEqual({ url: "http://localhost:1", token: "t" });
     expect(await readEnvCache(dir)).toEqual({ TASK_ID: "42" });
   });
 
@@ -1861,12 +1718,13 @@ describe("capture — git and file access through runtime.ts (W3380)", () => {
     await recordDiffUploadState(dir, "42", 500);
     await markDiffUploadUnresolved(dir);
     await writeCanonicalResponse(dir, {});
-    await writeStateFile(dir, ".stride-changed-files.json", "[]\n");
+    writeStateFile(join(dir, ".stride-changed-files.json"), "[]\n");
     expect(readdirSync(dir).sort()).toEqual(
       [".git", ".stride", ".stride-changed-files.json", ".stride-diff-upload-state", ENV_CACHE_FILE, "a.txt"].sort(),
     );
     expect(readdirSync(join(dir, ".stride"))).toEqual([".last-api-response.json"]);
-    writeFileSync(join(dir, ".stride", "write.1.2.tmp"), "half");
+    writeFileSync(join(dir, ".stride", `${ENV_CACHE_FILE}.tmp.1.2`), "half");
+    writeFileSync(join(dir, `${ENV_CACHE_FILE}.tmp.1.2`), "half"); // where .stride/ could not be used
     expect(await captureChangedFiles(dir, base)).toEqual([]);
   });
 

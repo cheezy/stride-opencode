@@ -1,14 +1,12 @@
 // The one place this plugin starts a process, and how capture.ts, core.ts and
-// diff-upload.ts read and write their files (W3380). The loop-state record in
-// capture.ts and the other modules use node:fs directly.
+// diff-upload.ts read and delete their files (W3380). State files are written
+// by ./state-file.
 // It uses only Node's own modules, which OpenCode's Bun and Node builds both
 // have: V1 hands a plugin Bun's `$`, V2 does not. Keep the TypeScript here
 // erasable (no enums), so Node can load the file as it is.
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { access, chmod, constants, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile, stat, unlink } from "node:fs/promises";
 import type { Socket } from "node:net";
-import { dirname, join } from "node:path";
 
 export interface CommandResult {
   stdout: string;
@@ -152,51 +150,15 @@ export async function runHookCommand(
 
 /**
  * The file's text without a leading byte order mark, or null when it is
- * missing or unreadable. An empty file gives "", so compare with null.
+ * missing, unreadable or not a file: opening a named pipe would wait forever.
+ * An empty file gives "", so compare with null.
  */
 export async function readText(path: string): Promise<string | null> {
   try {
+    if (!(await stat(path)).isFile()) return null;
     return new TextDecoder().decode(await readFile(path));
   } catch {
     return null;
-  }
-}
-
-/** What stopped the staging, not the write itself; writing in place may still work. */
-const CANNOT_STAGE = new Set(["EACCES", "EPERM", "EROFS", "EXDEV", "ENOENT"]);
-
-/**
- * Write a file whole: a reader sees the old text or the new, never half of
- * one. Creates the file's folder. The text is staged in `stagingDir` (by
- * default the file's own folder) and renamed into place.
- *
- * An existing file keeps its mode, and a read-only one still refuses. A
- * destination that is a link is written through, not replaced, and where
- * nothing can be staged the file is written in place. Rejects when the text
- * could not be written.
- */
-export async function writeText(path: string, text: string, stagingDir?: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  const current = await lstat(path).catch(() => null);
-  if (current && !current.isFile()) return writeFile(path, text);
-  if (current) await access(path, constants.W_OK);
-
-  const staging = stagingDir ?? dirname(path);
-  await mkdir(staging, { recursive: true }).catch(() => {});
-  // lstat, not stat: never stage through a linked folder.
-  const folder = await lstat(staging).catch(() => null);
-  if (!folder?.isDirectory()) return writeFile(path, text);
-
-  const mode = current ? current.mode & 0o777 : 0o666;
-  const tmp = join(staging, `write.${process.pid}.${randomUUID()}.tmp`);
-  try {
-    await writeFile(tmp, text, { flag: "wx", mode });
-    if (current) await chmod(tmp, mode); // the umask may have narrowed it
-    await rename(tmp, path);
-  } catch (err: unknown) {
-    await removeFile(tmp);
-    if (!CANNOT_STAGE.has((err as NodeJS.ErrnoException).code ?? "")) throw err;
-    await writeFile(path, text);
   }
 }
 

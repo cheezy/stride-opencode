@@ -5,7 +5,13 @@
 // text. Nothing here, nor in the modules it calls, imports a host's package or
 // reads a host's payload, and an adapter holds no Stride rule. ./v1 is OpenCode
 // V1's and ./v2 is V2's.
-import { clearEnvCache, clearLoopState, readCanonicalResponse, writeCanonicalResponse } from "./capture";
+import {
+  ENV_CACHE_FILE,
+  clearEnvCache,
+  clearLoopState,
+  readCanonicalResponse,
+  writeCanonicalResponse,
+} from "./capture";
 import { readClaimOutput } from "./claim-reply";
 import {
   clearDiffUploadState,
@@ -31,6 +37,7 @@ import {
   postStepComplete,
   type StepBudget,
 } from "./step-events";
+import { clearStateLinks, strideDirIsLink } from "./state-file";
 import { detectHook } from "./stride-command";
 import { extractHookEnvFromResponse, type EnvCache } from "./stride-reply";
 import { createSubagentSteps } from "./subagent-steps";
@@ -219,6 +226,11 @@ async function recordReply(
     // completion survives into the next task window.
     await clearLoopState(ctx.projectDir);
     resetAdvisory();
+    if (strideDirIsLink(ctx.projectDir)) {
+      process.stderr.write(
+        "stride: .stride is a link, so it is not used: no heartbeat, step report or task file. Make it a real folder.\n",
+      );
+    }
     // A refused claim gave no task, so the one in hand keeps its id and its base.
     if (claim.kind === "refused") {
       return { responseText, hookEnv: {}, claimed: null, claimRefused: true, reviewHeldTid: "" };
@@ -319,7 +331,6 @@ async function runAfterCall(
   if (primarySucceeded) {
     await routeAfterGoal(ctx, {
       strideMd,
-      command: call.command,
       responseText: reply.responseText,
       taskId,
       result: call.result,
@@ -336,6 +347,9 @@ export function createCore(options: HostOptions): Core {
 
   return {
     async before(call) {
+      // (D604) The skills' own commands write in .stride/ with > and tee, which
+      // follow a link, so the links there go before a command runs.
+      if (call.command) clearStateLinks(ctx.projectDir, ENV_CACHE_FILE);
       // (W3253) The heartbeat goes first, before any early return, and reads
       // nothing of the call. Fire-and-forget. (W3265) Only the call's own
       // session id is read, for the session signal's key.

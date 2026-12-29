@@ -1,12 +1,13 @@
 // Runs a section of .stride.md, words its result, and runs ## after_goal when a
 // completion or a review finished a goal.
-import { getAfterGoalStatus, resolveStrideApiToken, resolveStrideApiUrl } from "./capture";
+import { getAfterGoalStatus } from "./capture";
 import type { HookContext } from "./hook-context";
 import { executeHookCommands, resolveHookTimeoutMs, type HookResult } from "./hook-exec";
 import { startHookOutcome, type HookOutcomeRequest } from "./hook-outcome";
 import type { HostResult } from "./host-call";
 import { tellAgent } from "./notices";
 import { parseStrideMd, type HookName } from "./parser";
+import { readAuth } from "./stride-auth";
 import { extractHookEnvFromResponse, replyHasAfterGoal, type EnvCache } from "./stride-reply";
 
 export async function executeCommands(
@@ -142,14 +143,13 @@ export async function routeAfterGoal(
   ctx: HookContext,
   opts: {
     strideMd: string;
-    command: string;
     responseText: string;
     /** The claim-cached TASK_ID, read before the after_review cleanup emptied the cache. */
     taskId: string | undefined;
     result: HostResult | null;
   },
 ): Promise<void> {
-  const { strideMd, command, responseText, taskId, result } = opts;
+  const { strideMd, responseText, taskId, result } = opts;
 
   // Fast path (W793/W1637): the after_goal entry present in the file-first
   // response — zero extra network cost. Detect against `responseText`, not
@@ -173,9 +173,8 @@ export async function routeAfterGoal(
   // an unreachable endpoint, or a not-armed result is a silent no-op (the
   // server's grace-window worker still promotes the goal).
   if (!taskId) return;
-  const apiBase = await resolveStrideApiUrl(ctx.projectDir, command);
-  const token = await resolveStrideApiToken(ctx.projectDir, command);
-  const status = await getAfterGoalStatus(apiBase, token, taskId);
+  const auth = readAuth(ctx.projectDir);
+  const status = await getAfterGoalStatus(auth?.url ?? null, auth?.token ?? null, taskId);
   if (!status?.armed) return;
   // GOAL_* rides the fresh result's env. GOAL_ID falls back to the
   // result's goalId when the server omits it from the hook env

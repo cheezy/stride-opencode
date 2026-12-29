@@ -29,14 +29,14 @@ import {
   agentStepName,
   clampDuration,
   completeTarget,
-  cutCodePoints,
+  cutAtWord,
   jqString,
   readDispatchType,
   skippedEvents,
   takeStamp,
 } from "./step-events";
 import { readCallId } from "./v1";
-import { cutCommand, hookOutcomeEvent, nextHookAttempt } from "./hook-outcome";
+import { hookOutcomeEvent, nextHookAttempt } from "./hook-outcome";
 
 // No stale-install lookup from these instances (see index.test.ts).
 process.env.STRIDE_OPENCODE_VERSION_CHECK = "0";
@@ -233,13 +233,11 @@ describe("step-events units", () => {
     expect(clampDuration(Number.NaN)).toBe(0);
   });
 
-  it("escapes as jq does and cuts by code point", () => {
+  it("escapes as jq does", () => {
     expect(jqString('q"b\\n\nt\tc\u0001d\u007f/\u2028\u00e9')).toBe(
       '"q\\"b\\\\n\\nt\\tc\\u0001d\\u007f/\u2028\u00e9"',
     );
     expect(jqString("a\uD800b")).toBe('"a\uFFFDb"');
-    expect(cutCodePoints("\u00e9\u{1F600}".repeat(125), 200)).toBe("\u00e9\u{1F600}".repeat(100));
-    expect(cutCodePoints("abc", 200)).toBe("abc");
   });
 
   it("takes a stamp once, and refuses a symlinked or malformed one", () => {
@@ -333,7 +331,7 @@ describe("step events through the plugin", () => {
     expect(steps()[0].body).toBe(`{"claim_id":777,"events":[{"step":"complete","state":"started"}],${CLIENT}}`);
     // The numeric id is the fallback stem.
     rmSync(join(dir, ".stride", ".step-sent.42.777.complete"));
-    rmSync(join(dir, ".stride", ".outcomes-W42.json"));
+    expect(existsSync(join(dir, ".stride", ".outcomes-W42.json"))).toBe(false); // the link went before the command
     writeOutcomes("42", [{ name: "planner", dispatched: false }]);
     posts = [];
     await complete(hooks);
@@ -367,7 +365,7 @@ describe("step events through the plugin", () => {
   });
 
   it("stride-opencode: no hook step is ever sent as skipped, and reason_code and reason are checked and cut to 200 code points", async () => {
-    const long = "\u00e9\u{1F600}".repeat(125);
+    const long = `${"\u00e9\u{1F600}".repeat(100)} ${"\u00e9\u{1F600}".repeat(25)}`;
     const many = Array.from({ length: 30 }, (_, i) => ({
       name: ["explorer", "planner", "implementation", "reviewer"][i % 4],
       dispatched: false,
@@ -386,7 +384,7 @@ describe("step events through the plugin", () => {
           "junk",
           { name: "planner", dispatched: false, reason: 5, reason_code: 5 },
           { name: "reviewer", dispatched: false, reason: long },
-          { name: "explorer", dispatched: false, reason: "a".repeat(201) },
+          { name: "explorer", dispatched: false, reason: `${"a".repeat(200)} b` },
         ],
       }),
     ).toBe(
@@ -756,12 +754,12 @@ describe("hook outcome units", () => {
 
   it("cuts a command at a word boundary within 200 code points", () => {
     const a = (n: number) => "a".repeat(n);
-    expect(cutCommand(a(200))).toBe(a(200));
-    expect(cutCommand(a(201))).toBe("");
-    expect(cutCommand(`${a(200)} tail`)).toBe(a(200));
-    expect(cutCommand(`${a(190)} ${"s".repeat(40)}`)).toBe(a(190));
-    expect(cutCommand("\u{1F600}".repeat(200))).toBe("\u{1F600}".repeat(200));
-    expect(Array.from(cutCommand(`${"\u{1F600} ".repeat(150)}`)).length).toBeLessThan(201);
+    expect(cutAtWord(a(200), 200)).toBe(a(200));
+    expect(cutAtWord(a(201), 200)).toBe("");
+    expect(cutAtWord(`${a(200)} tail`, 200)).toBe(a(200));
+    expect(cutAtWord(`${a(190)} ${"s".repeat(40)}`, 200)).toBe(a(190));
+    expect(cutAtWord("\u{1F600}".repeat(200), 200)).toBe("\u{1F600}".repeat(200));
+    expect(Array.from(cutAtWord(`${"\u{1F600} ".repeat(150)}`, 200)).length).toBeLessThan(201);
     expect(hookOutcomeEvent("after_doing", "failed", 1, 0, { timedOut: false, command: a(201) })).toBe(
       '{"step":"after_doing","state":"failed","attempt":1,"duration_ms":0}',
     );

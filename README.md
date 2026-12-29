@@ -47,7 +47,7 @@ Add the plugin to your project's `opencode.json` or global `~/.config/opencode/o
 
 V1 ignores `plugins`, so use the key for the version you run. OpenCode installs the plugin at its next start and keeps the copy under `~/.cache/opencode/`. See [OpenCode's plugins docs](https://opencode.ai/docs/plugins/), written for V2, for details.
 
-> **npm package status:** The `opencode-stride` npm package is not currently published. Use the `github:cheezy/stride-opencode` reference above. If you need pinning, add a ref: `github:cheezy/stride-opencode#v1.54.0` (branch, tag, or commit SHA). Both V1 and V2 install the reference with and without a tag. V2 needs 1.53.0 or newer.
+> **npm package status:** The `opencode-stride` npm package is not currently published. Use the `github:cheezy/stride-opencode` reference above. If you need pinning, add a ref: `github:cheezy/stride-opencode#v1.55.0` (branch, tag, or commit SHA). Both V1 and V2 install the reference with and without a tag. V2 needs 1.53.0 or newer.
 
 Alternatively, if you prefer not to auto-install, clone the repo anywhere and name the clone's folder by absolute path, under the same key as above:
 
@@ -91,7 +91,7 @@ cp /tmp/stride-opencode/agents/*.md .opencode/agents/
 cp /tmp/stride-opencode/commands/*.md .opencode/commands/
 ```
 
-If you pinned the plugin to a tag, clone the same one: add `--branch v1.54.0` to `git clone`.
+If you pinned the plugin to a tag, clone the same one: add `--branch v1.55.0` to `git clone`.
 
 Then copy `AGENTS.md`, which tells the main agent how to work with Stride. **This replaces the file:** if your project has its own `AGENTS.md`, add this text to it instead.
 
@@ -124,7 +124,7 @@ Restart OpenCode in the project; V2 keeps a background server, so run `opencode 
 printenv STRIDE_HOOKS_ACTIVE
 ```
 
-It prints the plugin's version, such as `1.54.0`, when the hooks are running (or `unknown`, when the plugin cannot read its own version). If it prints nothing, OpenCode did not load the plugin or still uses an older copy of it, which never sets this variable: [update the plugin](#updating-an-existing-install), or see [Plugin not loading](#plugin-not-loading). It works only inside OpenCode, not in a terminal of your own.
+It prints the plugin's version, such as `1.55.0`, when the hooks are running (or `unknown`, when the plugin cannot read its own version). If it prints nothing, OpenCode did not load the plugin or still uses an older copy of it, which never sets this variable: [update the plugin](#updating-an-existing-install), or see [Plugin not loading](#plugin-not-loading). It works only inside OpenCode, not in a terminal of your own.
 
 ### Updating an existing install
 
@@ -141,7 +141,7 @@ Where no hook ran, a task could be completed without your `## after_doing` comma
 
 To update:
 
-1. **Update the plugin.** If you pinned a tag, change it to `#v1.54.0`. Otherwise remove OpenCode's copy, and it installs the current one at its next start:
+1. **Update the plugin.** If you pinned a tag, change it to `#v1.55.0`. Otherwise remove OpenCode's copy, and it installs the current one at its next start:
    - V1: `rm -rf ~/.cache/opencode/packages/github:cheezy/stride-opencode`
    - V2: `rm -rf ~/.cache/opencode/npm/git-stride-opencode-[0-9a-f]*`. `opencode plugin update` did not update the plugin when we tried it in 2.6.7.
 
@@ -419,7 +419,7 @@ An installed plugin can still fail to load, and then no hook runs. While its hoo
 
 **Hook time budget.** The plugin gives each section the time in the table, and `after_goal` 60 seconds, shared by all of its commands. When it runs out, the plugin stops the running command with everything it started, and the section fails with exit code `124` and `"timed_out": true`. The limits are fixed: there is no `hooks.json` and no setting that changes them, so split or shorten a suite that needs longer. A process that a command leaves in the background goes on running. If it keeps the command's output open, the section waits one second for it and then goes on; end the command with `wait` when its work has to be done first.
 
-**Per-file diff upload (`changed_files`).** After a successful `after_doing` hook, the plugin captures the per-file working-tree diff to `.stride-changed-files.json` and fire-and-forgets a `PUT /api/tasks/:id/changed_files` so the Stride review queue shows the agent's diff. The upload URL and bearer token are resolved from your project's `.stride_auth.md` (the production `**API Token:**` line — deliberately **not** the `**Local API Token:**` line), falling back to the literal URL/token in the intercepted completion command. The upload is non-fatal (a missing auth file, network error, or absent endpoint degrades silently) and never logs the token. If the upload is interrupted (e.g. the host cuts off a long `after_doing` run after the commit but before the PUT lands), the plugin records the attempt's task id and HTTP status in `.stride-diff-upload-state` and self-heals the upload on the next claim. Once a `PUT` returns 2xx the local `.stride-changed-files.json` is deleted, so no copy of the diff stays in the working tree; after a failure it is kept for the `before_review` retry. A task the server marks as needing no review (`TASK_NEEDS_REVIEW` `false` or `0`, read only from the claim env cache or the server's `before_review` hook env, and only when the cached task is the one being completed) gets no snapshot and no upload at all; an absent flag still uploads (W2993).
+**Per-file diff upload (`changed_files`).** After a successful `after_doing` hook, the plugin captures the per-file working-tree diff to `.stride-changed-files.json` and fire-and-forgets a `PUT /api/tasks/:id/changed_files` so the Stride review queue shows the agent's diff. The upload URL and bearer token are resolved from your project's `.stride_auth.md` (the production `**API Token:**` line — deliberately **not** the `**Local API Token:**` line), and never from the text of a command (v1.55.0+). Without both lines nothing is sent, and `.stride_auth.md` itself is never in the diff. The upload is non-fatal (a missing auth file, network error, or absent endpoint degrades silently) and never logs the token. If the upload is interrupted (e.g. the host cuts off a long `after_doing` run after the commit but before the PUT lands), the plugin records the attempt's task id and HTTP status in `.stride-diff-upload-state` and self-heals the upload on the next claim. Once a `PUT` returns 2xx the local `.stride-changed-files.json` is deleted, so no copy of the diff stays in the working tree; after a failure it is kept for the `before_review` retry. A task the server marks as needing no review (`TASK_NEEDS_REVIEW` `false` or `0`, read only from the claim env cache or the server's `before_review` hook env, and only when the cached task is the one being completed) gets no snapshot and no upload at all; an absent flag still uploads (W2993).
 
 **Gitignored state artifacts.** `.stride-changed-files.json` (the captured per-file diff), `.stride-diff-upload-state` (the upload bookkeeping marker), and `.stride-env-cache` (the persisted claim env cache — task metadata such as `TASK_ID`, `TASK_IDENTIFIER`, `TASK_TITLE`, and `TASK_BASE_REF` from `POST /api/tasks/claim`, **never the API token**) are transient hook state, not source, and all three are listed in `.gitignore`. The first two are regenerated on every `after_doing` run (the snapshot is deleted again after a successful upload, and neither is written for a task that needs no review); `.stride-env-cache` is written at claim, lazily reloaded after a plugin or session restart so a mid-task restart doesn't lose `TASK_ID`/`TASK_BASE_REF`, and cleared at `after_review`. Committing them would pollute diffs and could leak the previous task's working-tree contents, so they stay out of the `after_doing` auto-commit, out of the `changed_files` capture, and out of version control entirely.
 

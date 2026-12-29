@@ -57,7 +57,7 @@ import {
   type ManifestEntry,
   type PlannedAttachment,
 } from "./attachments-plan";
-import { resolveStrideApiToken, resolveStrideApiUrl } from "./capture";
+import { readAuth, type StrideAuth } from "./stride-auth";
 import { taskFileStem } from "./task-file";
 
 export {
@@ -101,9 +101,6 @@ export interface AttachmentsSummary {
   skipped: number;
   failed: number;
 }
-
-const HTTPS_BASE = /^https:\/\/./;
-const LOOPBACK_HTTP_BASE = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:[0-9]*)?$/;
 
 function warn(stem: string, message: string): void {
   try {
@@ -160,25 +157,6 @@ function removeTaskDir(tdir: string): void {
   rmSync(tdir, { recursive: true, force: true });
 }
 
-interface ApiTarget {
-  base: string;
-  token: string;
-}
-
-/**
- * The API URL and token from `.stride_auth.md` ONLY — the empty command means
- * the resolvers' command-text fallback can never supply them. Plain http is
- * allowed only for a loopback API URL. Null means nothing is fetched.
- */
-async function resolveApi(projectDir: string): Promise<ApiTarget | null> {
-  const url = await resolveStrideApiUrl(projectDir, "");
-  const token = await resolveStrideApiToken(projectDir, "");
-  const base = (url ?? "").replace(/\/+$/, "");
-  if (!token) return null;
-  if (!HTTPS_BASE.test(base) && !LOOPBACK_HTTP_BASE.test(base)) return null;
-  return { base, token };
-}
-
 /** Write every byte of `chunk` to `fd`. */
 function writeAll(fd: number, chunk: Uint8Array): void {
   let offset = 0;
@@ -193,7 +171,7 @@ function writeAll(fd: number, chunk: Uint8Array): void {
  * Returns the response, or the reason the request failed.
  */
 async function requestAttachment(
-  api: ApiTarget,
+  api: StrideAuth,
   url: string,
   signal: AbortSignal,
   fetchFn: AttachmentFetch,
@@ -288,14 +266,14 @@ function bodyReason(body: StreamedBody, size: number, sha: string | null): strin
  * the file is `http_500`. A failed file never stays on disk.
  */
 async function fetchOne(
-  api: ApiTarget,
+  api: StrideAuth,
   item: PlannedAttachment,
   tdir: string,
   leftMs: number,
   fetchFn: AttachmentFetch,
 ): Promise<string | null> {
-  const url = `${api.base}${item.path}`;
-  if (new URL(url).origin !== new URL(api.base).origin) return "transport";
+  const url = `${api.url}${item.path}`;
+  if (new URL(url).origin !== new URL(api.url).origin) return "transport";
   const part = stagedName(tdir, ".part");
   let fd: number | null = null;
   let kept = false;
@@ -337,7 +315,7 @@ async function fetchOne(
  */
 async function runPlan(
   plan: PlannedAttachment[],
-  api: ApiTarget | null,
+  api: StrideAuth | null,
   tdir: string,
   deadline: number,
   now: () => number,
@@ -482,7 +460,7 @@ export async function downloadAttachments(
     if (settledWithoutDownload(stem, projectDir, data, tdir)) return null;
     const plan = planAttachments(data);
     if (!prepareDirectories(stem, adir, tdir)) return null;
-    const api = await resolveApi(projectDir);
+    const api = readAuth(projectDir);
     const now = deps.now ?? Date.now;
     const budget = effectiveBudget(deps.budgetSeconds);
     const fetchFn: AttachmentFetch = deps.fetch ?? ((url, init) => globalThis.fetch(url, init));

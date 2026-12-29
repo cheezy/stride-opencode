@@ -222,6 +222,7 @@ These steps are for every section you run by hand, so also for the ones left to 
 2. **`.stride.md`** -- Contains hook commands for each lifecycle phase
    - If missing: Ask user to create it
    - Verify sections exist: `## before_doing`, `## after_doing`, `## before_review`, `## after_review`, `## after_goal`
+   - If `.stride` is a link, stop: ask for a real folder.
 
 3. **`.gitignore` entries — mention them, never edit the file.** Check the project's `.gitignore` for **`.stride/`** (this orchestrator's marker directory) and, when the exploratory-testing extension is installed, **`.exploratory/`** (where its sessions write artifacts). If either is missing, **say so once, briefly**, and carry on — this is a statement to the operator, not a question, it never blocks, and you never edit their `.gitignore` yourself.
 

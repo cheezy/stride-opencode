@@ -66,7 +66,7 @@ new_project() {
   cat > "$STUB/curl" <<'STUBEOF'
 #!/usr/bin/env bash
 d="$(cd "$(dirname "$0")" && pwd)"
-if [ "${1:-}" = "--version" ]; then echo "curl 8.7.1 (stub)"; exit 0; fi
+if [ "${2:-}" = "--version" ]; then echo "curl 8.7.1 (stub)"; exit 0; fi
 out=""; hdr=""; prev=""; url=""
 for a in "$@"; do
   [ "$prev" = "-o" ] && out="$a"
@@ -485,6 +485,19 @@ test_config_and_usage() {
   printf '%s\n' '- **API URL:** `http://example.com`' "- **API Token:** \`$FAKE_TOKEN\`" > "$PROJ/.stride_auth.md"
   run_wait ready
   assert_eq "$label: plain http to a non-loopback host" "config missing" "$OUT"
+
+  # (D605) Refused whole, never cut short to another host.
+  local bad
+  for bad in 'http://[::1]:4000' 'https://evil.example@stride.test' 'https://evil.example/@stride.test'; do
+    new_project; respond '200 {"data":{"identifier":"W1"}}'
+    printf -- '- **API URL:** `%s`\n- **API Token:** `%s`\n' "$bad" "$FAKE_TOKEN" > "$PROJ/.stride_auth.md"
+    T_WINDOW=1 run_wait ready
+    assert_eq "$label: address $bad" "config missing" "$OUT"
+  done
+  new_project; respond '200 {"data":{"identifier":"W1"}}'
+  printf -- '- **API URL:** `https://stride.test`\n- **API Token:** `a b"c`\n' > "$PROJ/.stride_auth.md"
+  T_WINDOW=1 run_wait ready
+  assert_eq "$label: a token that could not go in a header" "config missing" "$OUT"
 
   new_project
   run_wait;                          assert_eq "$label: no args" "$usage|2" "$OUT|$RC"

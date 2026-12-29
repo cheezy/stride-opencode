@@ -24,6 +24,28 @@ Why accepted rather than backfilled:
 
 The audit also found **zero** GitHub releases without a matching tag, so the record is incomplete in only this one direction.
 
+## [1.55.0] - 2026-12-29
+
+**To update from 1.54.0:** change a pinned tag to `#v1.55.0`, or remove OpenCode's copy of the plugin (the README's "Updating an existing install" has the folder for each version), or run `git pull` in a clone. Two skills, two of their scripts and `AGENTS.md` changed as well, so copy the skills and `AGENTS.md` again. Then restart OpenCode; V2 keeps a background server, so run `opencode service restart` first. From an older release, follow all of the README's steps.
+
+### Security (D604, a port of stride D600)
+
+- **The address and token come from `.stride_auth.md` only, together.** The changed-files upload and the after_goal check took them from the text of the agent's own command when the file lacked one, so a command naming another server could have had the token sent there. If either value is missing, or holds a character that does not belong in it, nothing is sent. An address such as `https://other.example@your-server` is refused instead of being cut to `https://other.example`.
+- **Plain `http` works only for `localhost` and `127.0.0.1`,** now for the upload, the after_goal check and the loop continuation too. `[::1]` is no longer accepted.
+- **`.stride_auth.md` is never in the uploaded diff,** in any folder and any letter case, whether or not git tracks it. A file it links to is left out as well, even after the task deleted it. For a copy, or a file reached in some other way, the value on a line with `API Token:` and the current token itself are replaced by `[REDACTED]`. An untracked link to a folder no longer brings in a file named `null` from that folder.
+- **No write follows a link.** The state files in `.stride/` and in the project folder are written to a new temporary file and renamed into place, and `heartbeat.log` is appended to only while it is a regular file. Before each shell command the plugin removes the links in `.stride/`, since the skills' own commands write there with `>` and `tee`. A `.stride` that is a link to a folder holding links is removed too; the folder it points at is left alone.
+- **A `.stride` that is a link is not used.** Nothing is read, written or deleted through it, no heartbeat, session signal or step report is sent, and a claim says so on standard error. The changed-files upload and your `.stride.md` commands still run.
+- **A shortened skip reason ends at a whole word.** A reason over 200 characters could end in the middle of a secret, and the server does not recognise half of one. It now ends at its last whole word within the limit, and is left out when none fits.
+- **A named pipe no longer stops OpenCode.** One planted in the place of a file the plugin reads, or behind a link in the project, counts as no file.
+- **Redirects are not followed** by the upload, the after_goal check or the loop continuation.
+- `stride-wait.sh` also refuses an address or token with a character that does not belong in it, and no longer accepts `[::1]`. Unlike the plugin, it accepts no path after `http://localhost` or `http://127.0.0.1`.
+- `stride-continuous.sh` replaces a mode file that is a link.
+
+### Changed
+
+- **A project without a complete `.stride_auth.md` uploads no diff.** Before, the plugin could take the credentials from a completion command that spelled them out.
+- The functions `extractApiBase`, `extractToken`, `resolveStrideApiUrl` and `resolveStrideApiToken` and the constant `AUTH_FILE` are no longer exported. `readAuth` and `STRIDE_AUTH_FILE` take their place.
+
 ## [1.54.0] - 2026-12-26
 
 **To update from 1.53.0:** change a pinned tag to `#v1.54.0`, or remove OpenCode's copy of the plugin (the README's "Updating an existing install" has the folder for each version), or run `git pull` in a clone. Then restart OpenCode; V2 keeps a background server, so run `opencode service restart` first. The skills, subagents, commands and `AGENTS.md` are the same as in 1.53.0, so there is nothing to copy again. From an older release, follow all of those steps.

@@ -41,7 +41,7 @@ While no task is claimed, the plugin posts at most once a minute, on the same ev
 - **Only the SHA-256 of the session id leaves the machine.** The id is read from the top-level `sessionID` of a tool hook's input, never from the tool arguments; it must be 1 to 64 characters of `A-Z a-z 0-9 _ . : -` or nothing is hashed. Only the hash is stored and sent.
 - **Never sent:** the raw session id, the tool input or output, hook output, task text, file contents or diffs.
 - **Hosts and token:** exactly as for the heartbeat — the `.stride_auth.md` API URL over `https`, or plain `http` to `localhost` or `127.0.0.1` only; the token is read only from `.stride_auth.md`. Redirects are not followed.
-- **Local files** under `.stride/`: `.session-key` (the 64-hex hash, written only in a project with `.stride.md` and never through a symlink), `.session-signal-last` (a timestamp), `.session-signal-404`, and `.heartbeat-completed` (the task and claim ids a successful completion ended). Log lines go to `heartbeat.log` with fixed fields only.
+- **Local files** under `.stride/`: `.session-key` (the 64-hex hash, written only in a project with `.stride.md`), `.session-signal-last` (a timestamp), `.session-signal-404`, and `.heartbeat-completed` (the task and claim ids a successful completion ended). Log lines go to `heartbeat.log` with fixed fields only.
 - **What reaches the model:** nothing. A signal never writes a stop notice.
 - **Opt-out:** the heartbeat's opt-outs turn it off too.
 
@@ -50,7 +50,7 @@ While no task is claimed, the plugin posts at most once a minute, on the same ev
 While a task is claimed, the plugin posts step events (W3334, a port of stride W3273 and W3274): `claim` finished after a claim, `complete` started and the skipped steps just before a completion, and `explorer`, `planner` or `reviewer` started and finished around a subagent dispatch (V1's `task` tool, V2's `subagent` tool). The code is [`src/step-events.ts`](src/step-events.ts), and [`src/subagent-steps.ts`](src/subagent-steps.ts) for V2.
 
 - **Request:** `POST /api/tasks/<id>/activity` with the heartbeat's headers, hosts, token handling and 2-second limit, made in-process with `fetch`, and the body `{"claim_id":<n>,"events":[…],"client":{"plugin":"stride-opencode","version":"<v>"}}`.
-- **The prompt is never read.** For a `task` tool call the plugin reads only the `subagent_type` argument and the call's `callID`, each checked against a fixed charset; the prompt, the description and the tool's output never reach a variable, a file or a request. The completion's skipped steps are read from `workflow_steps` in `.stride/.outcomes-<stem>.json` (name, `dispatched`, `reason_code` and `reason`, cut to 200 code points); that `reason` is the only free text a step post carries.
+- **The prompt is never read.** For a `task` tool call the plugin reads only the `subagent_type` argument and the call's `callID`, each checked against a fixed charset; the prompt, the description and the tool's output never reach a variable, a file or a request. The completion's skipped steps are read from `workflow_steps` in `.stride/.outcomes-<stem>.json` (name, `dispatched`, `reason_code` and `reason`, which holds at most 200 code points: a longer one ends at its last whole word within them and is left out when none fits, since half a secret would pass the server's redaction); that `reason` is the only free text a step post carries.
 - **OpenCode V2 (W3383).** For a `subagent` tool call the plugin reads only the `agent` argument, which must exactly match one of five names, the `sessionID` argument, the call's id and session, and the child session id in the result's metadata. The ids are kept in memory and compared; none is written to a file or sent for a step. For the steps the plugin subscribes to four session events (`session.created` and `session.execution.succeeded`, `.failed` and `.interrupted`), which OpenCode sends for every folder it has open. It reads their type, session id, parent id and reason for an interruption, never a title or an error, and stops when it is unloaded.
 - **Never sent:** the prompt, the `callID`, the completion command, the agent name, hook output, file contents or diffs.
 - **Hook outcomes (W3285).** For `after_doing`, and `before_review` of a task that waits for review, the plugin also sends the step, state, attempt number, duration and timeout code, and for a failure the failing `.stride.md` command line. That line can hold a secret typed into it: it is sent cut to 200 code points at a word boundary, and the server redacts token shapes before storing it. Stdout and stderr are never sent.
@@ -80,4 +80,22 @@ While its hooks are registered, the plugin sets `STRIDE_HOOKS_ACTIVE` in the env
 
 ## Other network calls
 
-The claim's attachment download, the changed-files upload, the opt-in advisory loop continuation and the plugin update check are also made in-process with `fetch`; the README describes each. The update check goes to the GitHub releases API with no credentials and no project data. The continuous-mode wait script (`skills/stride-workflow/stride-wait.sh`) calls the same API URL with curl and passes the token on curl's stdin.
+The claim's attachment download, the changed-files upload, the after_goal status check, the opt-in advisory loop continuation and the plugin update check are also made in-process with `fetch`; the README describes each. The update check goes to the GitHub releases API with no credentials and no project data. The continuous-mode wait script (`skills/stride-workflow/stride-wait.sh`) calls the same API URL with curl and passes the token on curl's stdin.
+
+## Rules for every request with the token
+
+- **The address and the token come from `.stride_auth.md` together.** If either is missing, or holds a character that does not belong in it, nothing is sent. Neither is taken from the text of a command or from an environment variable.
+- **The address must be `https`.** Plain `http` is accepted only for `localhost` and `127.0.0.1`, spelled exactly so.
+- **Redirects are not followed**, and every request has a time limit.
+- **A file named `.stride_auth.md` is never in the uploaded diff**, in any folder and any letter case, whether or not git tracks it. A file it links to is left out as well, and so are the plugin's own state files in the project folder. A copy under another name is an ordinary file, but its token is hidden: in every diff the value on a line with `API Token:`, and the current token wherever it stands, become `[REDACTED]`; where git quotes a cut-off line after a hunk's `@@`, a line with the start of the token is left out.
+- The `curl` commands the skills give the agent do hold the token in their arguments, which other programs on the computer can read.
+
+## Project folders made by someone else
+
+The plugin runs in every project you open, so the files in a project folder are not trusted.
+
+- **No write follows a link.** The state files (in `.stride/`, plus `.stride-env-cache`, `.stride-changed-files.json` and `.stride-diff-upload-state`) are written to a new temporary file and renamed into place, or created only where nothing exists. A link in the place of one is replaced, or taken as an existing marker, and what it points at is left alone. `heartbeat.log` and the skip list are appended to only while they are regular files.
+- **The agent's own commands** write a few files in `.stride/` with a plain `>` or `tee`, as the skills say. Before every shell command the plugin removes the links in `.stride/` and those one folder down. If `.stride` is itself a link and the folder it leads to holds links, only the `.stride` link is removed. A download into `.stride/attachments/` through a link is refused instead.
+- **A `.stride` that is a link is not used.** Nothing is read, written or deleted through it, no heartbeat, session signal or step report is sent, and a claim says so on standard error. The changed-files upload and your `.stride.md` commands still run.
+- **`.stride-env-cache` is data.** It is read as JSON and none of it is run. Its values reach your `.stride.md` commands as variables.
+- **Your `.stride.md` is still yours to read first.** Its commands run when you claim and complete tasks, so review it in a project you did not write.

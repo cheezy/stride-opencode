@@ -249,6 +249,15 @@ run_suite() {
   assert_eq "[$tag] symlinked .stride: stop prints stopped" "stopped|0" "$OUT|$RC"
   assert_true "[$tag] symlinked .stride: status/off/stop delete nothing in the link target" \
     test -f "$target/.continuous-mode" -a -f "$target/.loop-state.json"
+  # 11c. (D605) a mode file that is a link, to a file or a folder, is replaced
+  new_project
+  mkdir -p "$PROJ/.stride"
+  target=$(mktemp -d "$TMP_ROOT/target.XXXXXX")
+  ln -s "$target" "$MODE"
+  run_cont sess-A - on words
+  assert_eq "[$tag] mode file linked to a folder: on still prints on" "on|0" "$OUT|$RC"
+  assert_true "[$tag] mode file linked to a folder: replaced, nothing put in the folder" \
+    test ! -L "$MODE" -a -f "$MODE" -a -z "$(ls -A "$target")"
   # 12. stop touches nothing but the mode file and the loop state (the marker and any claim file stay)
   new_project
   run_cont sess-A - on words

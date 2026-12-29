@@ -122,10 +122,13 @@ forced_off() {
 }
 
 # write_atomic <path> <content> — temp file then mv, so a reader never sees
-# a half-written file.
+# a half-written file. (D605) mktemp's name cannot be a link made beforehand, and
+# a link at <path> is removed, as mv would move into a linked directory.
 write_atomic() {
-  local tmp="$1.tmp.$$"
-  if printf '%s\n' "$2" 2>/dev/null > "$tmp" && mv -f "$tmp" "$1" 2>/dev/null; then
+  local tmp
+  tmp=$(mktemp "$1.XXXXXX" 2>/dev/null) || return 1
+  [ -L "$1" ] && rm -f "$1" 2>/dev/null
+  if [ ! -L "$1" ] && printf '%s\n' "$2" 2>/dev/null > "$tmp" && mv -f "$tmp" "$1" 2>/dev/null; then
     return 0
   fi
   rm -f "$tmp" 2>/dev/null

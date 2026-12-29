@@ -112,5 +112,5 @@ heading, and the command skips it.)
   gets a release.
 - Older tags are a mix of annotated and lightweight. Recent releases (1.34.0
   onward) use annotated tags on the release commit; keep doing that.
-- The README names a tag in its pin and update examples (v1.54.0). Change
+- The README names a tag in its pin and update examples (v1.55.0). Change
   them to the new one in the release commit.

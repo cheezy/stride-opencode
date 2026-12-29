@@ -438,7 +438,7 @@ new_wait_project() {
   cat > "$STUB/curl" <<'STUBEOF'
 #!/usr/bin/env bash
 d="$(cd "$(dirname "$0")" && pwd)"
-if [ "${1:-}" = "--version" ]; then echo "curl 8.7.1 (stub)"; exit 0; fi
+if [ "${2:-}" = "--version" ]; then echo "curl 8.7.1 (stub)"; exit 0; fi
 out=""; hdr=""; prev=""; url=""
 for a in "$@"; do
   [ "$prev" = "-o" ] && out="$a"

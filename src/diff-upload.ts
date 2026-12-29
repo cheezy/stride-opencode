@@ -8,13 +8,12 @@ import {
   readDiffUploadState,
   recordDiffUploadState,
   resolveSnapshotBase,
-  resolveStrideApiToken,
-  resolveStrideApiUrl,
   taskSkipsDiffUpload,
-  writeStateFile,
 } from "./capture";
 import type { HookContext } from "./hook-context";
 import { removeFile } from "./runtime";
+import { writeStateFile } from "./state-file";
+import { readAuth } from "./stride-auth";
 import { taskIdFromCommand } from "./stride-command";
 import type { EnvCache } from "./stride-reply";
 
@@ -77,21 +76,19 @@ export async function finalizeAfterDoing(ctx: HookContext, command: string): Pro
   let snapshot: { path: string; diff: string }[] = [];
   try {
     snapshot = await captureChangedFiles(ctx.projectDir, snapBase);
-    await writeStateFile(ctx.projectDir, SNAPSHOT_FILE, JSON.stringify(snapshot, null, 2) + "\n");
+    writeStateFile(snapshotPath(ctx), JSON.stringify(snapshot, null, 2) + "\n");
   } catch {
     // Best-effort — never throw from the capture path
   }
 
-  // PUT prerequisites: the task id above, plus URL + token resolved from
-  // $ctx.projectDir/.stride_auth.md (primary, D54) with the intercepted
-  // /complete command literals as the back-compat fallback. Missing any of
+  // PUT prerequisites: the task id above, plus the address and token of
+  // $ctx.projectDir/.stride_auth.md, never of the command. Missing any of
   // them is a silent no-op (the on-disk snapshot remains the fallback for
   // older servers). (W2997) A 2xx deletes the snapshot inside the helper.
-  const apiBase = await resolveStrideApiUrl(ctx.projectDir, command);
-  const token = await resolveStrideApiToken(ctx.projectDir, command);
+  const auth = readAuth(ctx.projectDir);
   const httpCode = await putChangedFiles(
-    apiBase,
-    token,
+    auth?.url ?? null,
+    auth?.token ?? null,
     taskId,
     snapshot,
     snapshotPath(ctx),
@@ -140,9 +137,8 @@ export async function selfHealChangedFilesUpload(
   const state = await readDiffUploadState(ctx.projectDir);
   if (state && state.taskId === taskId && /^2/.test(state.httpCode)) return;
 
-  const apiBase = await resolveStrideApiUrl(ctx.projectDir, command);
-  const token = await resolveStrideApiToken(ctx.projectDir, command);
-  if (!apiBase || !token) return;
+  const auth = readAuth(ctx.projectDir);
+  if (!auth) return;
 
   // (D142) Prefer the base finalizeAfterDoing resolved and persisted for THIS
   // task — re-resolving here would re-judge against origin refs the
@@ -163,13 +159,13 @@ export async function selfHealChangedFilesUpload(
   let snapshot: { path: string; diff: string }[] = [];
   try {
     snapshot = await captureChangedFiles(ctx.projectDir, snapBase);
-    await writeStateFile(ctx.projectDir, SNAPSHOT_FILE, JSON.stringify(snapshot, null, 2) + "\n");
+    writeStateFile(snapshotPath(ctx), JSON.stringify(snapshot, null, 2) + "\n");
   } catch {
     // Best-effort — never throw from the capture path
   }
   const httpCode = await putChangedFiles(
-    apiBase,
-    token,
+    auth.url,
+    auth.token,
     taskId,
     snapshot,
     snapshotPath(ctx),

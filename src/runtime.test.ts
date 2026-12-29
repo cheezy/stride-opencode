@@ -1,14 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import {
-  chmodSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -22,11 +19,9 @@ import {
   removeFile,
   runGit,
   runHookCommand,
-  writeText,
 } from "./runtime";
 
 const MB = 1024 * 1024;
-const isRoot = process.getuid?.() === 0;
 
 let dir: string;
 beforeEach(() => {
@@ -336,96 +331,6 @@ describe("readText", () => {
   });
 });
 
-describe("writeText", () => {
-  const mode = (path: string) => statSync(path).mode & 0o777;
-
-  it("runtime: a file write is atomic and creates its folder", async () => {
-    const path = join(dir, "a", "b", "state");
-    const texts = ["a".repeat(MB), "b".repeat(MB)];
-    await writeText(path, texts[0]);
-    let writing = true;
-    const writes = (async () => {
-      for (let i = 1; i <= 40; i++) await writeText(path, texts[i % 2]);
-      writing = false;
-    })();
-    let torn = 0;
-    while (writing) {
-      if (!texts.includes((await readText(path)) ?? "")) torn++;
-    }
-    await writes;
-    expect(torn).toBe(0);
-    expect(readdirSync(join(dir, "a", "b"))).toEqual(["state"]);
-  });
-
-  it("stages in the folder it is given, creates both folders and leaves nothing there", async () => {
-    const staging = join(dir, "staging");
-    await writeText(join(dir, "new", "state"), "text", staging);
-    expect(readFileSync(join(dir, "new", "state"), "utf8")).toBe("text");
-    expect(readdirSync(staging)).toEqual([]);
-  });
-
-  it("an existing file keeps its mode, and a new one gets the usual one", async () => {
-    writeFileSync(join(dir, "plain"), "");
-    await writeText(join(dir, "new"), "text");
-    expect(mode(join(dir, "new"))).toBe(mode(join(dir, "plain")));
-    for (const kept of [0o600, 0o666, 0o640]) {
-      const path = join(dir, `mode-${kept}`);
-      writeFileSync(path, "old");
-      chmodSync(path, kept);
-      await writeText(path, "text");
-      expect(mode(path)).toBe(kept);
-      expect(readFileSync(path, "utf8")).toBe("text");
-    }
-  });
-
-  it("writes through a link instead of replacing it", async () => {
-    writeFileSync(join(dir, "target"), "old");
-    symlinkSync(join(dir, "target"), join(dir, "link"));
-    await writeText(join(dir, "link"), "text");
-    expect(lstatSync(join(dir, "link")).isSymbolicLink()).toBe(true);
-    expect(readFileSync(join(dir, "target"), "utf8")).toBe("text");
-  });
-
-  it.skipIf(isRoot)("refuses a read-only file and leaves it as it was", async () => {
-    const path = join(dir, "read-only");
-    writeFileSync(path, "old");
-    chmodSync(path, 0o444);
-    await expect(writeText(path, "text")).rejects.toThrow();
-    expect(readFileSync(path, "utf8")).toBe("old");
-    expect(readdirSync(dir)).toEqual(["read-only"]);
-  });
-
-  it("rejects when the destination is a folder", async () => {
-    mkdirSync(join(dir, "folder"));
-    await expect(writeText(join(dir, "folder"), "text")).rejects.toThrow();
-    expect(readdirSync(dir)).toEqual(["folder"]);
-  });
-
-  it("writes in place when the staging folder is a file or a link", async () => {
-    const outside = mkdtempSync(join(tmpdir(), "stride-runtime-outside-"));
-    try {
-      writeFileSync(join(dir, "file"), "kept");
-      symlinkSync(outside, join(dir, "link"));
-      await writeText(join(dir, "one"), "text", join(dir, "file"));
-      await writeText(join(dir, "two"), "text", join(dir, "link"));
-      expect(readFileSync(join(dir, "one"), "utf8")).toBe("text");
-      expect(readFileSync(join(dir, "two"), "utf8")).toBe("text");
-      expect(readFileSync(join(dir, "file"), "utf8")).toBe("kept");
-      expect(readdirSync(outside)).toEqual([]);
-    } finally {
-      rmSync(outside, { recursive: true, force: true });
-    }
-  });
-
-  it.skipIf(isRoot)("writes in place when the staging folder is read-only", async () => {
-    const staging = join(dir, "staging");
-    mkdirSync(staging, { mode: 0o500 });
-    await writeText(join(dir, "state"), "text", staging);
-    expect(readFileSync(join(dir, "state"), "utf8")).toBe("text");
-    expect(readdirSync(staging)).toEqual([]);
-  });
-});
-
 describe("removeFile", () => {
   it("removes a file, and a missing one is not an error", async () => {
     writeFileSync(join(dir, "file"), "");
@@ -466,21 +371,21 @@ describe("no Bun in what ships", () => {
 
   it.skipIf(!loadsTypeScript)("runtime.ts works the same in Node", async () => {
     const script = `
-      import { runGit, runHookCommand, readText, writeText, removeFile } from ${JSON.stringify(join(import.meta.dir, "runtime.ts"))};
+      import { runGit, runHookCommand, readText, removeFile } from ${JSON.stringify(join(import.meta.dir, "runtime.ts"))};
       const env = { PATH: process.env.PATH };
       const opts = { cwd: process.cwd(), env, timeoutMs: 200, killGraceMs: 100 };
-      await writeText("folder/state", "text");
-      const read = await readText("folder/state");
-      await removeFile("folder/state");
+      const read = await readText("state");
+      await removeFile("state");
       console.log(JSON.stringify({
         read,
-        removed: await readText("folder/state"),
+        removed: await readText("state"),
         quoted: (await runGit(process.cwd(), ["rev-parse", "--sq-quote", "; x"])).stdout,
         noFolder: (await runGit("/no/such/folder", ["--version"])).exitCode,
         hook: await runHookCommand("echo hi; exit 3", { ...opts, timeoutMs: 10000 }),
         slow: await runHookCommand("echo hi; sleep 30 & sleep 30", opts),
         noShell: await runHookCommand("true", { ...opts, cwd: "/no/such/folder" }).catch(() => "rejected"),
       }));`;
+    writeFileSync(join(dir, "state"), "text");
     const child = Bun.spawnSync([node!, "--input-type=module", "-e", script], { cwd: dir });
     expect(child.stderr.toString()).not.toContain("Error");
     expect(JSON.parse(child.stdout.toString())).toEqual({

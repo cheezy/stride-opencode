@@ -44,24 +44,17 @@
  * required parameter, so a unit test can only ever call the stub it passes in.
  */
 
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 import {
   LOOP_STATE_FILE,
   loopStateSafe,
   readLoopState,
-  resolveStrideApiToken,
-  resolveStrideApiUrl,
   type LoopStateRecord,
 } from "./capture";
+import { readTextFile, removeStateFile, strideDirUsable, writeStateFile } from "./state-file";
+import { readAuth } from "./stride-auth";
 
 export const ADVISORY_ENABLED_ENV = "STRIDE_OPENCODE_ADVISORY";
 export const ADVISORY_MAX_ENV = "STRIDE_OPENCODE_ADVISORY_MAX";
@@ -191,7 +184,7 @@ export function counterKey(sessionId: string, identifier: string): string {
 export function readInjectionCount(projectDir: string, key: string): number {
   let line: string;
   try {
-    line = readFileSync(join(projectDir, ADVISORY_COUNTER_FILE), "utf8");
+    line = readTextFile(join(projectDir, ADVISORY_COUNTER_FILE));
   } catch {
     return 0;
   }
@@ -207,33 +200,11 @@ export function recordInjection(
   key: string,
   count: number,
 ): boolean {
-  const dest = join(projectDir, ADVISORY_COUNTER_FILE);
-  try {
-    // lstat, not stat: both existsSync and statSync RESOLVE symlinks, so they
-    // cannot tell a regular file from a link pointing at one — a link would be
-    // followed and its target truncated, and a dangling link would skip the
-    // check entirely. lstat sees the link itself, and isFile() is false for it.
-    // `mode` is also ignored on a pre-existing destination, so refusing is the
-    // only guard that holds.
-    try {
-      if (!lstatSync(dest).isFile()) return false;
-    } catch {
-      // ENOENT — nothing there yet, which is the ordinary first-write case.
-    }
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, `${key} ${count}\n`, { encoding: "utf-8", mode: 0o600 });
-    return true;
-  } catch {
-    return false;
-  }
+  return writeStateFile(join(projectDir, ADVISORY_COUNTER_FILE), `${key} ${count}\n`);
 }
 
 export function resetInjectionCounter(projectDir: string): void {
-  try {
-    rmSync(join(projectDir, ADVISORY_COUNTER_FILE), { force: true });
-  } catch {
-    /* best effort */
-  }
+  removeStateFile(projectDir, ADVISORY_COUNTER_FILE);
 }
 
 /**
@@ -309,6 +280,7 @@ export async function nextClaimableIdentifier(opts: {
     response = await fetch(`${apiBase}/api/tasks/next?response_view=slim`, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      redirect: "manual",
       signal,
     });
   } catch {
@@ -368,7 +340,7 @@ export async function decideAdvisoryContinuation(opts: {
     opts.memCounts?.clear();
     const present = (() => {
       try {
-        return existsSync(join(projectDir, LOOP_STATE_FILE));
+        return strideDirUsable(projectDir) && existsSync(join(projectDir, LOOP_STATE_FILE));
       } catch {
         return false;
       }
@@ -401,10 +373,10 @@ export async function decideAdvisoryContinuation(opts: {
 
   const resolveAuth =
     opts.resolveAuth ??
-    (async (dir: string) => ({
-      apiBase: await resolveStrideApiUrl(dir, ""),
-      token: await resolveStrideApiToken(dir, ""),
-    }));
+    (async (dir: string) => {
+      const auth = readAuth(dir);
+      return { apiBase: auth?.url ?? null, token: auth?.token ?? null };
+    });
   const auth = await resolveAuth(projectDir);
   if (!auth.apiBase || !auth.token) return { inject: false, reason: "no_credentials" };
 

@@ -28,10 +28,6 @@ export { gateSkillActivation, gateToolCall, SKILL_ACTIVATION_TOOLS, PROTECTED_SU
 export {
   captureChangedFiles,
   resolveSnapshotBase,
-  extractApiBase,
-  extractToken,
-  resolveStrideApiUrl,
-  resolveStrideApiToken,
   putChangedFiles,
   taskSkipsDiffUpload,
   recordDiffUploadState,
@@ -51,13 +47,13 @@ export {
   loopStateSafe,
   completedAtNow,
   type LoopStateRecord,
-  AUTH_FILE,
   TRUNC_MARKER,
   BIN_PLACEHOLDER,
   MAX_LINES,
   type ChangedFile,
   type AfterGoalStatus,
 } from "./capture";
+export { STRIDE_AUTH_FILE, readAuth, type StrideAuth } from "./stride-auth";
 export {
   executeHookCommands,
   resolveHookTimeoutMs,

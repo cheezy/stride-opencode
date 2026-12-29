@@ -20,7 +20,7 @@
 // A signal never writes a stop notice and never stops anything.
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import {
   COMPLETED,
@@ -38,14 +38,14 @@ import {
   liveReportingEnvOff,
   liveReportingFileOff,
   maybeHeartbeat,
-  readAuth,
   readCacheIds,
   readFirstLine,
   stampPath,
   stateDir,
-  writeAtomic,
   type HeartbeatDeps,
 } from "./heartbeat";
+import { readTextFile, strideDirUsable, writeStateFile } from "./state-file";
+import { readAuth, type StrideAuth } from "./stride-auth";
 
 /** The signal's own stamp, separate from the heartbeat's. */
 export const SIGNAL_STAMP = ".session-signal-last";
@@ -94,12 +94,11 @@ export function writeSessionKey(root: string, id: unknown): void {
     const key = sessionKeyFor(id);
     if (key === null) return;
     const dir = stateDir(root);
-    if (isSymlink(dir)) return;
+    if (!strideDirUsable(root)) return;
     const file = join(dir, SESSION_KEY);
     if (isSymlink(file)) return;
     if (readFirstLine(file) === key) return;
-    mkdirSync(dir, { recursive: true });
-    writeAtomic(file, `${key}\n`);
+    writeStateFile(file, `${key}\n`);
   } catch {
     // never fatal
   }
@@ -146,7 +145,7 @@ export function handleSignalResponse(
     const seen = join(stateDir(root), SIGNAL_404);
     if (status >= 200 && status <= 299) {
       try {
-        unlinkSync(seen);
+        if (strideDirUsable(root)) unlinkSync(seen);
       } catch {
         // not there
       }
@@ -158,7 +157,7 @@ export function handleSignalResponse(
     if (status === 404) {
       // An older server has no signal route: say so once, not every minute.
       if (existsSync(seen)) return;
-      writeAtomic(seen, "1\n");
+      writeStateFile(seen, "1\n");
       heartbeatLog(root, `signal http=404 error=${err || "not_found"} (logged once)`, nowMs);
       return;
     }
@@ -177,7 +176,7 @@ export function handleSignalResponse(
 export async function postSignal(
   deps: HeartbeatDeps,
   body: string,
-  auth: { url: string; token: string },
+  auth: StrideAuth,
 ): Promise<void> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), deps.timeoutMs ?? HEARTBEAT_TIMEOUT_MS);
@@ -234,8 +233,7 @@ export function recordCompletedClaim(root: string, data: Record<string, unknown>
           ? id
           : null;
     if (idText !== ids.tid) return;
-    mkdirSync(stateDir(root), { recursive: true });
-    writeAtomic(join(stateDir(root), COMPLETED), `${ids.tid}:${ids.cid}\n`);
+    writeStateFile(join(stateDir(root), COMPLETED), `${ids.tid}:${ids.cid}\n`);
   } catch {
     // never fatal
   }
@@ -243,7 +241,7 @@ export function recordCompletedClaim(root: string, data: Record<string, unknown>
 
 function readStamp(path: string): string | null {
   try {
-    return readFileSync(path, "utf8");
+    return readTextFile(path);
   } catch {
     return null;
   }
@@ -264,10 +262,11 @@ function dueStamps(deps: HeartbeatDeps, nowSec: number): { signal: boolean } | n
  * The signal's remaining gates, in stride's order: the .stride.md opt-out,
  * the auth file, the session key. Returns what the post needs, or null.
  */
-function gatherSignal(root: string): { auth: { url: string; token: string }; key: string } | null {
+function gatherSignal(root: string): { auth: StrideAuth; key: string } | null {
+  if (!strideDirUsable(root)) return null;
   let strideMd = "";
   try {
-    strideMd = readFileSync(join(root, STRIDE_MD), "utf8");
+    strideMd = readTextFile(join(root, STRIDE_MD));
   } catch {
     return null;
   }
@@ -280,12 +279,7 @@ function gatherSignal(root: string): { auth: { url: string; token: string }; key
 
 /** Stamps BEFORE sending; false (so nothing is sent) when it cannot. */
 function stampSignal(root: string, nowSec: number): boolean {
-  try {
-    mkdirSync(stateDir(root), { recursive: true });
-  } catch {
-    return false;
-  }
-  return writeAtomic(join(stateDir(root), SIGNAL_STAMP), `${nowSec}\n`);
+  return writeStateFile(join(stateDir(root), SIGNAL_STAMP), `${nowSec}\n`);
 }
 
 /**

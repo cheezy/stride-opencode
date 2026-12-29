@@ -767,6 +767,11 @@ describe("responseHasAfterGoal", () => {
 
 // --- StridePlugin W1093/W1094: diff-upload survives an after_doing timeout ---
 //
+/** The credentials file every request reads. The token is made up. */
+function writeAuth(dir: string): void {
+  writeFileSync(join(dir, ".stride_auth.md"), "- **API URL:** `http://localhost`\n- **API Token:** `tok`\n");
+}
+
 // These instantiate the plugin factory with a real git temp repo, a real bun
 // `$`, and a stubbed global fetch that records the changed_files PUT calls and
 // returns a configurable status. They drive the tool.execute.before/after
@@ -809,6 +814,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
     writeFileSync(join(dir, "tracked.txt"), "v1\n");
     await $`git add .gitignore tracked.txt`.cwd(dir).quiet();
     await $`git commit -q -m v1`.cwd(dir).quiet();
+    writeAuth(dir);
     return dir;
   }
 
@@ -817,8 +823,6 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
   }
 
   const CLAIM_CMD = "curl -X POST http://localhost/api/tasks/claim";
-  // A /complete command carrying the URL + token literals so resolveStrideApiUrl
-  // / resolveStrideApiToken succeed with no .stride_auth.md present.
   const COMPLETE_CMD =
     'curl -X PATCH http://localhost/api/tasks/42/complete -H "Authorization: Bearer tok"';
   const CLAIM_RESPONSE = JSON.stringify({
@@ -1170,6 +1174,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       await $`git -C ${cloneA} config user.email test@test.local`.quiet();
       await $`git -C ${cloneA} config user.name Test`.quiet();
       await $`git -C ${cloneA} config commit.gpgsign false`.quiet();
+      writeAuth(cloneA);
       await $`git -C ${cloneA} checkout -q -b main`.nothrow().quiet();
       writeFileSync(
         join(cloneA, ".gitignore"),
@@ -1243,6 +1248,7 @@ describe("StridePlugin — W1093 early capture + W1094 self-heal", () => {
       await $`git -C ${work} config user.email test@test.local`.quiet();
       await $`git -C ${work} config user.name Test`.quiet();
       await $`git -C ${work} config commit.gpgsign false`.quiet();
+      writeAuth(work);
       await $`git -C ${work} checkout -q -b main`.nothrow().quiet();
       writeFileSync(
         join(work, ".gitignore"),
@@ -1603,6 +1609,7 @@ describe("StridePlugin — D95 sh -c command execution", () => {
     writeFileSync(join(dir, "tracked.txt"), "v1\n");
     await $`git add -A`.cwd(dir).quiet();
     await $`git commit -q -m v1`.cwd(dir).quiet();
+    writeAuth(dir);
     return dir;
   }
   function cleanup(dir: string): void {
@@ -1817,6 +1824,7 @@ describe("StridePlugin — W1495 per-hook timeout enforcement", () => {
     writeFileSync(join(dir, "tracked.txt"), "v1\n");
     await $`git add -A`.cwd(dir).quiet();
     await $`git commit -q -m v1`.cwd(dir).quiet();
+    writeAuth(dir);
     return dir;
   }
   function cleanup(dir: string): void {
@@ -1966,6 +1974,7 @@ describe("StridePlugin — W1496 env-cache persistence across restart", () => {
     writeFileSync(join(dir, "tracked.txt"), "v1\n");
     await $`git add .gitignore tracked.txt`.cwd(dir).quiet();
     await $`git commit -q -m v1`.cwd(dir).quiet();
+    writeAuth(dir);
     return dir;
   }
   function cleanup(dir: string): void {
@@ -2760,6 +2769,7 @@ describe("StridePlugin — W1638 fresh-GET after_goal reliability fallback", () 
     writeFileSync(join(dir, "tracked.txt"), "v1\n");
     await $`git add .gitignore tracked.txt`.cwd(dir).quiet();
     await $`git commit -q -m v1`.cwd(dir).quiet();
+    writeAuth(dir);
     return dir;
   }
   function cleanup(dir: string): void {
@@ -3007,6 +3017,7 @@ describe("StridePlugin — W1639 end-to-end after_goal under truncation", () => 
     writeFileSync(join(dir, "tracked.txt"), "v1\n");
     await $`git add .gitignore tracked.txt`.cwd(dir).quiet();
     await $`git commit -q -m v1`.cwd(dir).quiet();
+    writeAuth(dir);
     return dir;
   }
   function cleanup(dir: string): void {
@@ -3489,7 +3500,7 @@ describe("StridePlugin — W2300 claimed task file", () => {
   function tmpLeftovers(dir: string): string[] {
     const stride = join(dir, ".stride");
     if (!existsSync(stride)) return [];
-    return readdirSync(stride).filter((f) => /^task-file\..*\.tmp$/.test(f));
+    return readdirSync(stride).filter((f) => f.includes(".tmp."));
   }
 
   async function claim(
@@ -3675,22 +3686,16 @@ describe("StridePlugin — W2300 claimed task file", () => {
       cleanup(dir);
     }
 
-    // The rename itself fails AFTER the temp file was written: the temp is
-    // cleaned up, the previous file is untouched, and nothing throws.
+    // A folder nothing can be written in: the previous file is untouched, no
+    // temp file is left and nothing throws.
     const dirR = await initRepo();
     try {
       const dest = join(dirR, ".stride", ".task-W6.json");
       expect(await writeTaskFile(dirR, { id: 6, identifier: "W6", v: "old" })).toBe("W6");
       const before = readFileSync(dest, "utf8");
-      let stagedSeen = false;
-      const failingRename = (from: string) => {
-        stagedSeen = existsSync(from) && readFileSync(from, "utf8").includes('"new"');
-        throw new Error("EXDEV: simulated rename failure");
-      };
-      expect(
-        await writeTaskFile(dirR, { id: 6, identifier: "W6", v: "new" }, failingRename),
-      ).toBeNull();
-      expect(stagedSeen).toBe(true);
+      chmodSync(join(dirR, ".stride"), 0o500);
+      expect(await writeTaskFile(dirR, { id: 6, identifier: "W6", v: "new" })).toBeNull();
+      chmodSync(join(dirR, ".stride"), 0o700);
       expect(readFileSync(dest, "utf8")).toBe(before);
       expect(tmpLeftovers(dirR)).toEqual([]);
     } finally {

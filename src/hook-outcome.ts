@@ -7,18 +7,20 @@
 // The posts go out through the step events' gates and the run's shared budget
 // (src/step-events.ts). Never fatal: startHookOutcome and end() never throw.
 
-import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, lstatSync, openSync } from "node:fs";
 import { join } from "node:path";
-import { readAuth, stateDir, type HeartbeatDeps } from "./heartbeat";
+import { stateDir, type HeartbeatDeps } from "./heartbeat";
 import {
   HOOK_ATTEMPT,
   claimedPair,
   clampDuration,
+  cutAtWord,
   jqString,
   postForeground,
-  strideDirReal,
   type StepBudget,
 } from "./step-events";
+import { ensureStrideDir } from "./state-file";
+import { readAuth } from "./stride-auth";
 
 /** A failed_command is cut to this many code points. */
 export const COMMAND_MAX_CODE_POINTS = 200;
@@ -26,21 +28,6 @@ const ATTEMPT_MAX = 999;
 
 /** The sections that report an outcome. */
 export type OutcomeHook = "after_doing" | "before_review";
-
-/**
- * The command line a failed event carries, as stride's jq filter cuts it: over
- * 200 code points it keeps the first 200 back to the end of the last whole word
- * in them, so a token straddling the cut is dropped whole rather than sent in
- * part, where the server's redaction could no longer recognise it. "" when
- * nothing is left.
- */
-export function cutCommand(command: string): string {
-  const points = Array.from(command);
-  if (points.length <= COMMAND_MAX_CODE_POINTS) return command;
-  let kept = points.slice(0, COMMAND_MAX_CODE_POINTS).join("");
-  if (!/^[ \t\r\n]/.test(points[COMMAND_MAX_CODE_POINTS])) kept = kept.replace(/[^ \t\r\n]+$/, "");
-  return kept.replace(/[ \t\r\n]+$/, "");
-}
 
 /** What a failed section adds to its outcome. */
 export interface OutcomeFailure {
@@ -60,7 +47,7 @@ export function hookOutcomeEvent(
   if (state !== "started") ev += `,"duration_ms":${clampDuration(durationMs)}`;
   if (state === "failed" && failure) {
     if (failure.timedOut) ev += `,"reason_code":"timed_out"`;
-    const command = cutCommand(failure.command);
+    const command = cutAtWord(failure.command, COMMAND_MAX_CODE_POINTS);
     if (command) ev += `,"failed_command":${jqString(command)}`;
   }
   return `${ev}}`;
@@ -74,12 +61,7 @@ export function hookOutcomeEvent(
  * and does not exist means .stride/ is unusable: null.
  */
 export function nextHookAttempt(root: string, tid: string, cid: string, hook: OutcomeHook): number | null {
-  try {
-    mkdirSync(stateDir(root), { recursive: true });
-    if (!strideDirReal(root)) return null;
-  } catch {
-    return null;
-  }
+  if (!ensureStrideDir(root)) return null;
   for (let n = 1; n <= ATTEMPT_MAX; n++) {
     const file = join(stateDir(root), `${HOOK_ATTEMPT}${tid}.${cid}.${hook}.${n}`);
     if (lstatExists(file)) continue;
