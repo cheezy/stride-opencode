@@ -556,7 +556,7 @@ describe("the V1 adapter", () => {
     expect(JSON.parse(String(thrown))).toMatchObject({ hook: "after_doing", exit_code: 3 });
   });
 
-  it("V1 adapter: of the session events, only a child session, an idle one and a deleted one become events", async () => {
+  it("V1 adapter: of the session events, only a child session, a busy one, an idle one and a deleted one become events", async () => {
     const created = (info: unknown) => v1Event({ type: "session.created", properties: { info } }, undefined, "/p");
     expect(created({ id: "c", parentID: "p" })).toEqual({ kind: "child-session", sessionId: "c", parentId: "p" });
     for (const info of [undefined, null, {}, { id: "c" }, { id: "c", parentID: "" }, { id: 7, parentID: "p" }]) {
@@ -573,7 +573,12 @@ describe("the V1 adapter", () => {
       kind: "session-idle",
       sessionId: "s",
       prompt: null,
+      deleted: true,
     });
+    const status = (type: unknown) =>
+      v1Event({ type: "session.status", properties: { sessionID: "s", status: { type } } }, client, "/p");
+    for (const type of ["busy", "retry"]) expect(status(type)).toEqual({ kind: "session-busy", sessionId: "s" });
+    for (const type of ["idle", undefined]) expect(status(type)).toBeNull();
     const idle = v1Event({ type: "session.idle", properties: { sessionID: "s" } }, client, "/p");
     if (idle?.kind === "session-idle") await idle.prompt?.("go");
     expect(sent).toEqual([

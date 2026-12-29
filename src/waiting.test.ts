@@ -1,7 +1,7 @@
 // (W3388) The waiting signal, through the real plugin on OpenCode V1 and V2.
 // The events come from ./fixtures, which name their source. Every prompt here
 // waits 0 ms before it is reported, except where a test says otherwise.
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,10 @@ import {
   v2Before,
   v2Created,
   v2Ended,
+  v2Job,
+  v2ShellExited,
+  v2ShellStarted,
+  v2Started,
   v2Host,
   V2_PRIVATE,
   v2Refused,
@@ -42,6 +46,8 @@ interface Driver {
   answer(kind: PromptKind, id: unknown, session?: unknown): Promise<unknown>;
   refuse(kind: PromptKind, id: unknown, session?: unknown): Promise<unknown>;
   idle(session?: string): Promise<unknown>;
+  /** The session begins a turn. */
+  busy(session?: string): Promise<unknown>;
   /** An event of the type of a prompt that opened, with `fields` in place of its own. */
   raw(type: string, fields: unknown): Promise<unknown>;
   unload(): void;
@@ -63,7 +69,7 @@ const fakeFetch = (async (url: string | URL | Request, init: RequestInit = {}) =
   return body.includes("user_wait") ? answer(init) : accepted();
 }) as typeof globalThis.fetch;
 
-type Heartbeat = { waitDelayMs?: number; timeoutMs?: number };
+type Heartbeat = { waitDelayMs?: number; turnDelayMs?: number; timeoutMs?: number };
 const heartbeatOf = (more: Heartbeat) => ({ fetch: fakeFetch, now: () => clock, env, pluginVersion: "1.0.0", waitDelayMs: 0, ...more });
 
 async function startV1(more: Heartbeat = {}) {
@@ -84,7 +90,11 @@ async function startV1(more: Heartbeat = {}) {
     ask: (kind, id, session = MAIN) => hooks.event(v1Asked(kind, id, session)),
     answer: (kind, id, session = MAIN) => hooks.event(v1Answered(kind, id, session)),
     refuse: (kind, id, session = MAIN) => hooks.event(v1Refused(kind, id, session)),
-    idle: (sessionID = MAIN) => event("session.idle", { sessionID }),
+    async idle(sessionID = MAIN) {
+      await event("session.status", { sessionID, status: { type: "idle" } });
+      await event("session.idle", { sessionID });
+    },
+    busy: (sessionID = MAIN) => event("session.status", { sessionID, status: { type: "busy" } }),
     raw: event,
     unload: () => {},
     hooks,
@@ -102,6 +112,7 @@ async function startV2(more: Heartbeat = {}) {
     answer: (kind, id, session = MAIN) => served.emit(v2Answered(kind, id, session)),
     refuse: (kind, id, session = MAIN) => served.emit(v2Refused(kind, id, session)),
     idle: (session = MAIN) => served.emit(v2Ended(session)),
+    busy: (session = MAIN) => served.emit(v2Started(session)),
     raw: (type, data) => served.emit({ id: "evt_raw", type, data } as never),
     unload,
     served,
@@ -163,10 +174,18 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/** How long a turn must be over in these tests. */
+const TURN = 80;
+/** The waiting signals once that time has passed. */
+const turnWaits = async () => {
+  await Bun.sleep(TURN + 20);
+  return waits();
+};
+
 describe.each([
   ["V1", startV1 as (more?: Heartbeat) => Promise<Driver>],
   ["V2", startV2 as (more?: Heartbeat) => Promise<Driver>],
-])("the waiting signal on OpenCode %s", (_version, start) => {
+])("the waiting signal on OpenCode %s", (version, start) => {
   beforeEach(async () => {
     host = await start();
   });
@@ -390,6 +409,191 @@ describe.each([
       await host.child("ses_b", "ses_a");
       await host.ask("permission", "p1", "ses_a");
       expect(await waits()).toEqual([]);
+    });
+  });
+
+  describe("a turn that ends while a task is held", () => {
+    beforeEach(async () => {
+      host = await start({ turnDelayMs: TURN });
+    });
+
+    it("opencode_turn_end_starts_question_wait", async () => {
+      await claim();
+      await host.idle();
+      expect(await waits()).toEqual([]);
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.busy();
+      expect(await waits()).toEqual([ASKED, ENDED]);
+      const events = signals().map(({ body }) => (JSON.parse(body) as { events: unknown[] }).events);
+      expect(events).toEqual([
+        [{ step: "user_wait", state: "started", kind: "question" }],
+        [{ step: "user_wait", state: "finished" }],
+      ]);
+    });
+
+    it("opencode_turn_end_with_running_work_sends_nothing", async () => {
+      // The subagent began before the claim, and one of its own goes on after it.
+      await host.child("ses_sub", MAIN);
+      await host.child("ses_deep", "ses_sub");
+      await host.busy("ses_sub");
+      await claim();
+      await host.busy("ses_deep");
+      await host.idle();
+      expect(await turnWaits()).toEqual([]);
+      await host.idle("ses_sub");
+      expect(await turnWaits()).toEqual([]);
+      // Nothing works any more, and nothing started the next turn.
+      await host.idle("ses_deep");
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.busy("ses_sub");
+      expect(await waits()).toEqual([ASKED, ENDED]);
+    });
+
+    it("opencode_turn_end_with_work_of_another_session_starts_the_wait", async () => {
+      await claim();
+      await host.child("ses_theirs", "ses_other");
+      await host.busy("ses_other");
+      await host.busy("ses_theirs");
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.idle("ses_other");
+      expect(await waits()).toEqual([ASKED]);
+    });
+
+    it("opencode_refused_stop_sends_nothing", async () => {
+      await claim();
+      await host.idle();
+      await waits();
+      await host.busy();
+      expect(await turnWaits()).toEqual([]);
+      // Work that begins in the delay counts as well.
+      await host.idle();
+      await host.child("ses_sub", MAIN);
+      await host.busy("ses_sub");
+      expect(await turnWaits()).toEqual([]);
+    });
+
+    it("opencode_turn_end_without_claim_sends_nothing", async () => {
+      await host.busy();
+      await host.idle();
+      expect(await turnWaits()).toEqual([]);
+      // Nor does the turn that ended before the claim count under it.
+      await claim();
+      expect(await turnWaits()).toEqual([]);
+      await host.idle("ses_other");
+      expect(await turnWaits()).toEqual([]);
+    });
+
+    it("opencode_turn_end_when_off_or_refused_sends_nothing", async () => {
+      await claim();
+      env.STRIDE_LIVE_REPORTING = "off";
+      await host.idle();
+      expect(await turnWaits()).toEqual([]);
+      delete env.STRIDE_LIVE_REPORTING;
+      answer = refusal(422);
+      await host.busy();
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.busy();
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+    });
+
+    it("opencode_next_prompt_ends_turn_wait", async () => {
+      await claim();
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.busy();
+      await host.before("ls");
+      expect(await waits()).toEqual([ASKED, ENDED]);
+    });
+
+    it("opencode_tool_call_ends_turn_wait", async () => {
+      await claim();
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.before("ls");
+      expect(await waits()).toEqual([ASKED, ENDED]);
+    });
+
+    it("opencode_turn_wait_and_prompt_are_one_wait", async () => {
+      await claim();
+      await host.child("ses_sub", MAIN);
+      await host.idle();
+      await host.ask("permission", "p1", "ses_sub");
+      expect(await waits()).toEqual([STARTED]);
+      expect(await turnWaits()).toEqual([STARTED, ASKED]);
+      await host.answer("permission", "p1", "ses_sub");
+      expect(await waits()).toEqual([STARTED, ASKED]);
+      await host.busy();
+      expect(await waits()).toEqual([STARTED, ASKED, ENDED]);
+    });
+
+    it("opencode_malformed_turn_end_input_sends_nothing", async () => {
+      const written = spyOn(process.stderr, "write").mockImplementation(() => true);
+      try {
+        const types =
+          version === "V1" ? ["session.idle", "session.status"] : ["session.execution.succeeded", "session.execution.started", "shell.created", "experimental.job.updated"];
+        const broken = [undefined, null, {}, { sessionID: "" }, { sessionID: 7 }, { sessionID: MAIN + "x", status: null }, { info: null }];
+        await claim(42, { session: "" });
+        for (const type of types) for (const fields of broken) await host.raw(type, fields);
+        expect(await turnWaits()).toEqual([]);
+        await claim(43);
+        for (const type of types) for (const fields of broken) await host.raw(type, fields);
+        expect(await turnWaits()).toEqual([]);
+        expect(written).not.toHaveBeenCalled();
+      } finally {
+        written.mockRestore();
+      }
+    });
+
+    it("opencode_claim_end_clears_pending_turn_wait", async () => {
+      await claim();
+      await host.idle();
+      await complete();
+      expect(await turnWaits()).toEqual([]);
+      // A released claim: the server says so, and that ends the reporting.
+      await claim(43);
+      answer = refusal(409, "claim_released");
+      await host.busy();
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.busy();
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+    });
+
+    it("opencode_new_claim_drops_the_pending_turn_wait", async () => {
+      await claim();
+      await host.idle();
+      await claim(43);
+      expect(await turnWaits()).toEqual([]);
+    });
+
+    it("opencode_claim_of_a_subagent_waits_for_the_main_session", async () => {
+      await host.child("ses_sub", MAIN);
+      await claim(42, { session: "ses_sub" });
+      await host.idle("ses_sub");
+      expect(await turnWaits()).toEqual([]);
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+    });
+
+    it("opencode_deleted_session_starts_no_turn_wait", async () => {
+      await claim();
+      await host.idle();
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.raw("session.deleted", { sessionID: MAIN, info: {} });
+      expect(await turnWaits()).toEqual([ASKED, ENDED]);
+    });
+
+    it("opencode_more_work_than_is_kept_in_mind_sends_nothing", async () => {
+      await claim();
+      for (let i = 0; i < 1025; i++) await host.busy(`ses_${i}`);
+      await host.idle();
+      expect(await turnWaits()).toEqual([]);
     });
   });
 
@@ -757,6 +961,55 @@ describe("OpenCode V2 only", () => {
     expect(await heartbeats()).toBe(1);
   });
 
+  it("opencode_background_command_holds_back_the_turn_wait", async () => {
+    host = two = await startV2({ turnDelayMs: TURN });
+    // Begun before the claim, so it is known from the start of the plugin.
+    await two.served.emit(v2ShellStarted("sh_1", MAIN));
+    await claim();
+    await two.served.emit(v2ShellStarted("sh_2", "ses_other"));
+    await host.idle();
+    expect(await turnWaits()).toEqual([]);
+    await two.served.emit(v2ShellExited("sh_1"));
+    expect(await turnWaits()).toEqual([ASKED]);
+    expect(stored() + JSON.stringify(requests)).not.toContain(V2_PRIVATE);
+  });
+
+  it("opencode_background_job_holds_back_the_turn_wait", async () => {
+    host = two = await startV2({ turnDelayMs: TURN });
+    await claim();
+    await two.served.emit(v2Job("job_1", MAIN, "running"));
+    await two.served.emit(v2Job("job_2", MAIN, "running", "video"));
+    await host.idle();
+    await two.served.emit(v2Job("job_1", MAIN, "completed"));
+    expect(await turnWaits()).toEqual([]);
+    await two.served.emit(v2Job("job_2", MAIN, "cancelled", "video"));
+    expect(await turnWaits()).toEqual([ASKED]);
+    expect(stored() + JSON.stringify(requests)).not.toContain(V2_PRIVATE);
+  });
+
+  it("opencode_stopped_or_failed_turn_starts_question_wait", async () => {
+    host = two = await startV2({ turnDelayMs: TURN });
+    await claim();
+    for (const how of ["interrupted", "failed"] as const) {
+      requests = [];
+      await two.served.emit(v2Ended(MAIN, how));
+      expect(await turnWaits()).toEqual([ASKED]);
+      await host.busy();
+      expect(await waits()).toEqual([ASKED, ENDED]);
+    }
+    await two.served.emit(v2Ended(MAIN, "interrupted", "shutdown"));
+    expect(await turnWaits()).toEqual([ASKED, ENDED]);
+  });
+
+  it("opencode_broken_stream_ends_the_turn_wait", async () => {
+    host = two = await startV2({ turnDelayMs: TURN });
+    await claim();
+    await host.idle();
+    expect(await turnWaits()).toEqual([ASKED]);
+    await two.served.breakStream();
+    expect(await turnWaits()).toEqual([ASKED, ENDED]);
+  });
+
   it("a subagent that is started again is known from its call, with no event of its creation", async () => {
     await claim();
     const input = { agent: "task-explorer", prompt: V2_PRIVATE, sessionID: "ses_again" };
@@ -775,4 +1028,19 @@ it("a prompt must be open for a second before it is reported", async () => {
   expect(await waits()).toEqual([]);
   await Bun.sleep(250);
   expect(await waits()).toEqual([STARTED]);
+});
+
+it("opencode_turn_must_be_over_for_fifteen_seconds", async () => {
+  const delays: unknown[] = [];
+  const timer = spyOn(globalThis, "setTimeout");
+  try {
+    host = await startV1();
+    await claim();
+    timer.mockClear();
+    await host.idle();
+    delays.push(...timer.mock.calls.map(([, ms]) => ms));
+  } finally {
+    timer.mockRestore();
+  }
+  expect(delays).toContain(15_000);
 });

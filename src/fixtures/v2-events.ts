@@ -22,6 +22,9 @@
 // - the events of a permission prompt and of a form, which is how the question
 //   tool asks: packages/schema/src/permission.ts and form.ts, and when they are
 //   sent: packages/core/src/permission.ts, form.ts and tool/plugin/question.ts
+// - the events of a shell command: packages/schema/src/shell.ts, and its
+//   metadata: packages/core/src/tool/plugin/shell.ts
+// - the event of a background job: packages/schema/src/job.ts
 // - the event stream, and how it closes: packages/plugin/src/promise/event.ts
 //   and adapter.ts, `makeStreams`
 // - the event of the shell hook create.before: packages/plugin/src/promise/shell.ts.
@@ -129,6 +132,10 @@ export const v2Ended = (sessionID: string, how: "succeeded" | "failed" | "interr
     ...(how === "interrupted" && { reason }),
   });
 
+/** A session that began to work. */
+export const v2Started = (sessionID: unknown) => sessionEvent("session.execution.started", { sessionID });
+export const v2Deleted = (sessionID: unknown) => sessionEvent("session.deleted", { sessionID });
+
 /** Text that a prompt carries and the plugin must never pass on. */
 export const V2_PRIVATE = "private words of a V2 prompt";
 /** These events are sent once and not kept, so they have no `durable`. */
@@ -159,6 +166,23 @@ export const v2Refused = (kind: "permission" | "question", id: unknown, sessionI
   kind === "permission"
     ? promptEvent("permission.replied", { sessionID, requestID: id, reply: "reject" })
     : promptEvent("form.cancelled", { id, sessionID });
+
+/** A shell command that began to run, for the call of a session. */
+export const v2ShellStarted = (id: unknown, sessionID: unknown) =>
+  promptEvent("shell.created", {
+    info: {
+      ...{ id, status: "running", command: V2_PRIVATE, cwd: "/secret/folder", shell: "/bin/bash", file: "/tmp/sh.txt" },
+      ...{ metadata: { sessionID, callID: V2_IDS.id, background: true }, time: { started: 1_800_000_000_000 } },
+    },
+  });
+export const v2ShellExited = (id: unknown) => promptEvent("shell.exited", { id, exit: 0, status: "exited" });
+export const v2ShellDeleted = (id: unknown) => promptEvent("shell.deleted", { id });
+
+/** A job that runs in the background, or that ended. */
+export const v2Job = (id: unknown, sessionID: unknown, status: unknown, kind = "codemode") =>
+  promptEvent("experimental.job.updated", {
+    info: { kind, id, sessionID, status, title: V2_PRIVATE, time: { started: 1_800_000_000_000 } },
+  });
 
 interface ShellRun {
   /** The exit code, or null for a command that SIGTERM ended. */

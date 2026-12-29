@@ -14,6 +14,9 @@ import { createCore, type Core } from "./core";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
 import {
   promptClosed,
+  sessionBusy,
+  commandStarted,
+  commandEnded,
   promptOpened,
   type HostCall,
   type HostDispatch,
@@ -113,9 +116,17 @@ function withText(content: Content, added: string): Content {
  * events are the form's (packages/core/src/tool/plugin/question.ts). When a
  * session is deleted, V2 itself answers its open prompts (the subscriptions to
  * SessionEvent.Deleted in packages/core/src/permission.ts and form.ts).
+ *
+ * (W3406) The start of an execution and the shell's events tell whether a turn is
+ * really over: a command can go on in the background after it
+ * (packages/schema/src/shell.ts and packages/core/src/tool/plugin/shell.ts). So can
+ * a script, an image or a video, which V2 reports as a job once it is in the
+ * background (packages/schema/src/job.ts). V2 calls that event experimental.
  */
 const EVENTS = [
   "session.created",
+  "session.deleted",
+  "session.execution.started",
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
@@ -124,6 +135,10 @@ const EVENTS = [
   "form.created",
   "form.replied",
   "form.cancelled",
+  "shell.created",
+  "shell.exited",
+  "shell.deleted",
+  "experimental.job.updated",
 ] as const;
 
 type V2Event = ReturnType<typeof subscribe> extends AsyncIterable<infer Event> ? Event : never;
@@ -154,9 +169,26 @@ export function v2Event(event: V2Event, prompt: Prompt): HostEvent | null {
       return promptClosed(event.data.id);
     case "session.created":
       return event.data.parentID ? { kind: "child-session", sessionId, parentId: event.data.parentID } : null;
+    case "session.deleted":
+      return { kind: "session-idle", sessionId, prompt: null, deleted: true };
+    case "session.execution.started":
+      return sessionBusy(sessionId);
+    // The host's shell tool puts the session in the metadata. Never the command.
+    case "shell.created":
+      return commandStarted(event.data.info?.id, event.data.info?.metadata?.sessionID);
+    case "shell.exited":
+    case "shell.deleted":
+      return commandEnded(event.data.id);
+    case "experimental.job.updated": {
+      const { id, sessionID, status } = event.data.info ?? {};
+      if (typeof id !== "string" || id === "") return null;
+      // A status that is not known to be an end counts as work.
+      const over = status === "completed" || status === "error" || status === "cancelled";
+      return over ? commandEnded(`job ${id}`) : commandStarted(`job ${id}`, sessionID);
+    }
     case "session.execution.interrupted":
       // The server resumes such a session when it starts again, or something
-      // else has taken its work over, so it is not done.
+      // else has taken its work over, so it is not done, and for the waiting signal it is still busy.
       if (event.data.reason === "shutdown" || event.data.reason === "superseded") return null;
       return { kind: "session-idle", sessionId, prompt: null };
     case "session.execution.failed":

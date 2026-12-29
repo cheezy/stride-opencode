@@ -12,6 +12,7 @@ import { createCore } from "./core";
 import { HOOKS_ACTIVE_ENV, hooksActiveValue } from "./hooks-active";
 import {
   promptClosed,
+  sessionBusy,
   promptOpened,
   type FinishedHostCall,
   type HostCall,
@@ -225,12 +226,17 @@ export function v1Event(
     if (typeof info?.id !== "string" || typeof info.parentID !== "string" || !info.parentID) return null;
     return { kind: "child-session", sessionId: info.id, parentId: info.parentID };
   }
+  if (event?.type === "session.status") {
+    // Its "idle" comes with a session.idle of its own.
+    const status = event.properties?.status as { type?: unknown } | null | undefined;
+    return status?.type === "busy" || status?.type === "retry" ? sessionBusy(event.properties?.sessionID) : null;
+  }
   if (event?.type !== "session.idle" && event?.type !== "session.deleted") return v1Prompt(event?.type, event?.properties);
   const id = event.properties?.sessionID;
   const sessionId = typeof id === "string" ? id : "";
   // V1 drops the prompts of a deleted session without a word, and there is no
   // turn to start in it (packages/opencode/src/session/session.ts at v1.19.6).
-  if (event.type === "session.deleted") return { kind: "session-idle", sessionId, prompt: null };
+  if (event.type === "session.deleted") return { kind: "session-idle", sessionId, prompt: null, deleted: true };
   const session = client?.session;
   return {
     kind: "session-idle",

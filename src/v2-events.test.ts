@@ -9,6 +9,12 @@ import {
   v2After,
   v2BeforeInput,
   v2Created,
+  v2Deleted,
+  v2Job,
+  v2ShellDeleted,
+  v2ShellExited,
+  v2ShellStarted,
+  v2Started,
   v2Ended,
   v2Host,
   v2Subagent,
@@ -587,8 +593,10 @@ describe("V2 events", () => {
     await serve({ event: { subscribe } });
     expect(asked).toEqual([
       [
-        ...["session.created", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"],
+        ...["session.created", "session.deleted", "session.execution.started"],
+        ...["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"],
         ...["permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"],
+        ...["shell.created", "shell.exited", "shell.deleted", "experimental.job.updated"],
       ],
     ]);
   });
@@ -631,6 +639,21 @@ describe("V2 events", () => {
       [v2Ended("s", "interrupted", "inactivity"), { ...idle, prompt: null }],
       [v2Ended("s", "interrupted", "shutdown"), null],
       [v2Ended("s", "interrupted", "superseded"), null],
+      [v2Deleted("s"), { ...idle, prompt: null, deleted: true }],
+      [v2Started("s"), { kind: "session-busy", sessionId: "s" }],
+      [v2Started(undefined), null],
+      [v2ShellStarted("sh", "s"), { kind: "command-started", commandId: "sh", sessionId: "s" }],
+      [v2ShellStarted("sh", undefined), null],
+      [v2ShellExited("sh"), { kind: "command-ended", commandId: "sh" }],
+      [v2Job("j", "s", "running"), { kind: "command-started", commandId: "job j", sessionId: "s" }],
+      [v2Job("j", "s", "error"), { kind: "command-ended", commandId: "job j" }],
+      [v2Job("j", "s", "completed"), { kind: "command-ended", commandId: "job j" }],
+      [v2Job("j", "s", "cancelled"), { kind: "command-ended", commandId: "job j" }],
+      [v2Job("j", "s", "paused"), { kind: "command-started", commandId: "job j", sessionId: "s" }],
+      [v2Job("j", "s", undefined), { kind: "command-started", commandId: "job j", sessionId: "s" }],
+      [v2Job("j", undefined, "running"), null],
+      [v2Job("", "s", "completed"), null],
+      [v2ShellDeleted("sh"), { kind: "command-ended", commandId: "sh" }],
     ] as const) {
       expect(v2Event(event, prompt)).toEqual(expected);
     }

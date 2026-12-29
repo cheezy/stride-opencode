@@ -342,7 +342,7 @@ export function createCore(options: HostOptions): Core {
   const ctx = createContext(options);
   const sessions = createSessionWatch(ctx.projectDir);
   const subagents = createSubagentSteps();
-  const waiting = createWaiting(ctx.heartbeatDeps, options.heartbeat?.waitDelayMs);
+  const waiting = createWaiting(ctx.heartbeatDeps, options.heartbeat?.waitDelayMs, options.heartbeat?.turnDelayMs);
   const deliverVersionNotice = startVersionNotice(options.versionCheck);
 
   return {
@@ -355,6 +355,8 @@ export function createCore(options: HostOptions): Core {
       // session id is read, for the session signal's key.
       sessions.noteSessionKey(call.sessionId);
       ctx.fireHeartbeat();
+      // (W3406) A session that calls a tool is at work, whatever its events said.
+      waiting.handle({ kind: "session-busy", sessionId: call.sessionId });
 
       // --- Skill-activation gate ---
       // Block direct activation of internal Stride sub-skills unless the

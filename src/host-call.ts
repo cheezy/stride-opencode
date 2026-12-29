@@ -68,7 +68,18 @@ export type SessionEvent =
       readonly sessionId: string;
       /** Starts a new turn in that session, or null when the host has no way to or must not. */
       readonly prompt: ((text: string) => Promise<unknown>) | null;
+      /** The session went idle because it was deleted, so nobody can write in it. */
+      readonly deleted?: true;
     };
+
+/**
+ * (W3406) What is at work: a session that began a turn, and a shell command or a
+ * background job of a session, which can go on after the call that ran it. The ids stay in memory.
+ */
+export type WorkEvent =
+  | { readonly kind: "session-busy"; readonly sessionId: string }
+  | { readonly kind: "command-started"; readonly commandId: string; readonly sessionId: string }
+  | { readonly kind: "command-ended"; readonly commandId: string };
 
 /** What a prompt asks for: leave to do something, or an answer. */
 export type PromptKind = "permission" | "question";
@@ -99,7 +110,19 @@ export const promptOpened = (sessionId: unknown, requestId: unknown, prompt: Pro
 export const promptClosed = (requestId: unknown): PromptEvent | null =>
   isId(requestId) ? { kind: "prompt-closed", requestId } : null;
 
-export type HostEvent = SessionEvent | FailedDispatch | PromptEvent;
+/** A session that began to work, or null when its id is missing. */
+export const sessionBusy = (sessionId: unknown): WorkEvent | null =>
+  isId(sessionId) ? { kind: "session-busy", sessionId } : null;
+
+/** A command or a job that runs, or null when an id is missing. */
+export const commandStarted = (commandId: unknown, sessionId: unknown): WorkEvent | null =>
+  isId(commandId) && isId(sessionId) ? { kind: "command-started", commandId, sessionId } : null;
+
+/** A command that is over, or null when its id is missing. */
+export const commandEnded = (commandId: unknown): WorkEvent | null =>
+  isId(commandId) ? { kind: "command-ended", commandId } : null;
+
+export type HostEvent = SessionEvent | FailedDispatch | PromptEvent | WorkEvent;
 
 /** One plugin instance. Everything but `projectDir` is there for the tests. */
 export interface HostOptions {
@@ -122,5 +145,7 @@ export interface HostOptions {
     pluginVersion?: string | null;
     /** (W3388) How long a prompt must be open before it is reported. */
     waitDelayMs?: number;
+    /** (W3406) How long the turn must be over before that is reported as a wait. */
+    turnDelayMs?: number;
   };
 }
